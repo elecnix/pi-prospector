@@ -19,6 +19,13 @@ import { stripCommandText } from "./analyzers/time-economy/spans.js";
 /** `&&`, `||`, `;`, a newline, or an `&` that sends a command to the background (not `2>&1` or `&>`). */
 const STATEMENT_SEPARATOR = /&&|\|\||[;\n]|(?<![<>&])&(?![>&])/;
 
+/**
+ * A comment: a `#` that starts a word, up to the end of its line. A `#` inside
+ * a word (`$#`, `${#arr}`, `a#b`) is not a comment. Quoted strings are gone by
+ * the time this runs, so a `#` inside quotes cannot match.
+ */
+const COMMENT = /(^|[\s;&|()])#[^\n]*/g;
+
 /** Words that close or continue a compound command and run nothing on their own. */
 const BARE_KEYWORDS = new Set(["done", "fi", "esac", "then", "else", "do", "{", "}", "(", ")"]);
 
@@ -27,11 +34,11 @@ const LEADING_KEYWORD = /^(?:then|else|do|elif)\s+/;
 
 /** The statements a shell command runs, in order, with comments and blank lines left out. */
 export function shellStatements(command: string): string[] {
-	const executable = stripCommandText(command.replace(/\\\r?\n/g, " "), "_");
+	const executable = stripCommandText(command.replace(/\\\r?\n/g, " "), "_").replace(COMMENT, "$1");
 	const out: string[] = [];
 	for (const raw of executable.split(STATEMENT_SEPARATOR)) {
 		const segment = raw.trim().replace(LEADING_KEYWORD, "").trim();
-		if (!segment || segment.startsWith("#") || BARE_KEYWORDS.has(segment)) continue;
+		if (!segment || BARE_KEYWORDS.has(segment)) continue;
 		out.push(segment);
 	}
 	return out;

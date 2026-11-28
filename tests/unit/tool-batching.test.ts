@@ -50,6 +50,9 @@ describe("shellStatements", () => {
 		["git commit -F - <<'EOF'\nline one; two\n&& three\nEOF\ngit push", 2],
 		["grep -rn foo src \\\n  --include '*.ts'", 1],
 		["cmd &>/dev/null; echo done", 2],
+		["# set up; then && test\nnpm ci", 1],
+		["npm ci # install; then && test", 1],
+		["echo $# items; echo ${#arr}", 2],
 	];
 	for (const [command, n] of cases) {
 		it(`counts ${n} in ${JSON.stringify(command)}`, () => {

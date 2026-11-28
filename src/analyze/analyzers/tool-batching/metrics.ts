@@ -13,7 +13,7 @@ const SHARED = [
 const SHELL = [
 	"Statements are split on `&&`, `||`, `;`, a background `&` and newlines, after heredoc bodies and quoted strings are removed. Commands inside `$(...)`, a function body or a script the call starts are not counted apart.",
 	"A loop or a conditional counts its header and each body command once, however many times the body ran.",
-	"Comment lines and blank lines are not statements.",
+	"Comments and blank lines are not statements, and a separator inside a comment splits nothing.",
 ];
 
 export const metrics: MetricDefinition[] = [
