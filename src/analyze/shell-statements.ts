@@ -17,8 +17,8 @@
 
 import { stripCommandText } from "./analyzers/time-economy/spans.js";
 
-/** `&&`, `||`, `;`, a newline, or an `&` that sends a command to the background (not `2>&1` or `&>`). */
-const STATEMENT_SEPARATOR = /&&|\|\||[;\n]|(?<![<>&])&(?![>&])/;
+/** `&&`, `||`, `;`, a newline, or an `&` that sends a command to the background (not `2>&1`, `&>` or `|&`). */
+const STATEMENT_SEPARATOR = /&&|\|\||[;\n]|(?<![<>&|])&(?![>&])/;
 
 /**
  * A comment: a `#` that starts a word, up to the end of its line. A `#` inside
