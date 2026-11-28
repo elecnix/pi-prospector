@@ -53,6 +53,10 @@ describe("shellStatements", () => {
 		["# set up; then && test\nnpm ci", 1],
 		["npm ci # install; then && test", 1],
 		["echo $# items; echo ${#arr}", 2],
+		["X=$(date; hostname)", 1],
+		["echo `a; b`; c", 2],
+		["v=$(a $(b; c) && d) || e", 2],
+		["(cd sub; make) && echo ok", 3],
 	];
 	for (const [command, n] of cases) {
 		it(`counts ${n} in ${JSON.stringify(command)}`, () => {

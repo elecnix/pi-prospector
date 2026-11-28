@@ -9,9 +9,10 @@
  *
  * The split reads text, not a parse tree. Heredoc bodies and quoted strings
  * are removed first, because they are data the agent passed rather than
- * commands. Commands inside `$(...)` or a function body are not seen apart
- * from the statement that holds them, and a script the call starts counts as
- * one statement however much it runs.
+ * commands. A command substitution, `$(...)` or backticks, belongs to the
+ * statement that holds it, so separators inside it split nothing. A subshell,
+ * a brace group or a function body counts each command inside it. A script
+ * the call starts counts as one statement however much it runs.
  */
 
 import { stripCommandText } from "./analyzers/time-economy/spans.js";
@@ -26,6 +27,31 @@ const STATEMENT_SEPARATOR = /&&|\|\||[;\n]|(?<![<>&])&(?![>&])/;
  */
 const COMMENT = /(^|[\s;&|()])#[^\n]*/g;
 
+/** A backtick command substitution. Backticks do not nest without escapes. */
+const BACKTICK_SUBSTITUTION = /`[^`]*`/g;
+
+/**
+ * The command with every `$(...)` and backtick substitution collapsed to `_`,
+ * nested ones included, so its inner separators cannot split the statement
+ * around it. An unclosed substitution runs to the end of the command.
+ */
+function collapseSubstitutions(command: string): string {
+	let out = "";
+	let depth = 0;
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i]!;
+		if (ch === "$" && command[i + 1] === "(") {
+			if (depth === 0) out += "_";
+			depth++;
+			i++;
+		} else if (depth > 0) {
+			if (ch === "(") depth++;
+			else if (ch === ")") depth--;
+		} else out += ch;
+	}
+	return out.replace(BACKTICK_SUBSTITUTION, "_");
+}
+
 /** Words that close or continue a compound command and run nothing on their own. */
 const BARE_KEYWORDS = new Set(["done", "fi", "esac", "then", "else", "do", "{", "}", "(", ")"]);
 
@@ -34,7 +60,8 @@ const LEADING_KEYWORD = /^(?:then|else|do|elif)\s+/;
 
 /** The statements a shell command runs, in order, with comments and blank lines left out. */
 export function shellStatements(command: string): string[] {
-	const executable = stripCommandText(command.replace(/\\\r?\n/g, " "), "_").replace(COMMENT, "$1");
+	const stripped = stripCommandText(command.replace(/\\\r?\n/g, " "), "_").replace(COMMENT, "$1");
+	const executable = collapseSubstitutions(stripped);
 	const out: string[] = [];
 	for (const raw of executable.split(STATEMENT_SEPARATOR)) {
 		const segment = raw.trim().replace(LEADING_KEYWORD, "").trim();

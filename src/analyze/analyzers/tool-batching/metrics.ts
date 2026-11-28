@@ -11,7 +11,7 @@ const SHARED = [
 
 /** Limits every shell statement count shares. */
 const SHELL = [
-	"Statements are split on `&&`, `||`, `;`, a background `&` and newlines, after heredoc bodies and quoted strings are removed. Commands inside `$(...)`, a function body or a script the call starts are not counted apart.",
+	"Statements are split on `&&`, `||`, `;`, a background `&` and newlines, after heredoc bodies and quoted strings are removed. A command substitution, `$(...)` or backticks, belongs to the statement that holds it, and a script the call starts counts as one statement. A subshell, a brace group or a function body counts each command inside it.",
 	"A loop or a conditional counts its header and each body command once, however many times the body ran.",
 	"Comments and blank lines are not statements, and a separator inside a comment splits nothing.",
 ];
