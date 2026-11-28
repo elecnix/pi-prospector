@@ -118,6 +118,8 @@ roughly the order concepts build on one another.
   the model asked for in one response. Claude Code writes one response as
   several rows that share a provider message id, so the step comes from that
   id and not from the row. The host may still run the calls one after another.
+  The provider message id started a capture era: a Claude Code row synced
+  before it was stored is a step of its own, and its batch size is unknown.
 - **Shell statement** — one command a shell call runs, separated from the next
   by `&&`, `||`, `;`, a background `&`, or a newline. A pipeline is one
   statement that runs several programs. Packing statements into one shell call
@@ -1096,8 +1098,8 @@ definitions.
 - **Capture era**: the span of sessions indexed while the sync layer stored a
   named field. A field added later is unknown in earlier sessions until they are
   synced again, and unknown never reads as zero. The call id, the stop reason,
-  the billed cost, the recorded model, and the tool inventory each started a
-  capture era.
+  the billed cost, the recorded model, the tool inventory, and the provider
+  message id each started a capture era.
 - **Series break**: a point where a metric changes meaning or population: a new
   analyzer version, a new resolved model, a new capture era, or a change of
   harness. A comparison across a series break compares two measurements, not one

@@ -144,6 +144,17 @@ describe("measureToolBatching", () => {
 		assert.equal(m.shell.statements, 2);
 	});
 
+	it("counts the steps read from the row because no provider message id was recorded", () => {
+		const rows = [
+			row("assistant", { provider_message_id: "msg_1", tool_calls: calls(["read", { path: "a" }]) }),
+			row("assistant", { tool_calls: calls(["read", { path: "b" }]) }),
+			row("assistant", { provider_message_id: null, tool_calls: calls(["read", { path: "c" }]) }),
+		];
+		const m = measureToolBatching(rows, DEFAULT_TOOL_BATCHING_CONFIG);
+		assert.equal(m.steps_with_tools, 3);
+		assert.equal(m.steps_from_row, 2);
+	});
+
 	it("measures zero for a session with no tool calls", () => {
 		const m = measureToolBatching([row("user"), row("assistant", { content_text: "hi" })], DEFAULT_TOOL_BATCHING_CONFIG);
 		assert.equal(m.steps_with_tools, 0);

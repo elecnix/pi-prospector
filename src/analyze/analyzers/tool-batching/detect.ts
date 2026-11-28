@@ -51,6 +51,12 @@ export const TOOL_BATCHING_MEASURE = Type.Object({
 	multi_call_steps: Type.Number(),
 	/** The most tool calls one step issued, or 0. */
 	max_calls_per_step: Type.Number(),
+	/**
+	 * Steps read from the row because the row recorded no provider message id.
+	 * A Claude Code session synced before that id was stored has only these, and
+	 * its batch sizes are unknown rather than one.
+	 */
+	steps_from_row: Type.Number(),
 	calls_per_step: CALLS_PER_STEP,
 	shell: SHELL_BATCHING,
 });
@@ -60,11 +66,13 @@ export type ToolBatchingMeasure = Static<typeof TOOL_BATCHING_MEASURE>;
 export function measureToolBatching(messages: readonly MessageRow[], config: ToolBatchingConfig): ToolBatchingMeasure {
 	const shellNames = new Set(config.shellToolNames.map((n) => n.toLowerCase()));
 	const steps = toolSteps(buildToolStream([...messages]).invocations);
+	const rowsWithoutStepId = new Set(messages.filter((r) => r.provider_message_id == null).map((r) => r.id));
 	const m: ToolBatchingMeasure = {
 		steps_with_tools: steps.length,
 		tool_calls: 0,
 		multi_call_steps: 0,
 		max_calls_per_step: 0,
+		steps_from_row: steps.filter((s) => s.invocations.every((inv) => rowsWithoutStepId.has(inv.messageId))).length,
 		calls_per_step: { one: 0, two: 0, three: 0, four: 0, five_or_more: 0 },
 		shell: {
 			calls: 0,

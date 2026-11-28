@@ -40,6 +40,7 @@ describe("tool-batching component test", () => {
 			assert.equal(content.steps_with_tools, 2);
 			assert.equal(content.tool_calls, 3);
 			assert.equal(content.multi_call_steps, 1);
+			assert.equal(content.steps_from_row, 0);
 			assert.equal(content.shell.calls, 2);
 			assert.equal(content.shell.statements, 3);
 			const anchors = (await nodeEdges(db, nodes[0]!.id)).filter((e) => e["edge_kind"] === "anchors");

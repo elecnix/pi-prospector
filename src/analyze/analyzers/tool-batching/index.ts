@@ -38,6 +38,7 @@ export const TOOL_BATCHING_PROPERTIES = Type.Object({
 	tool_calls: Type.Number(),
 	multi_call_steps: Type.Number(),
 	max_calls_per_step: Type.Number(),
+	steps_from_row: Type.Number(),
 	calls_per_step: CALLS_PER_STEP,
 	shell: SHELL_BATCHING,
 });

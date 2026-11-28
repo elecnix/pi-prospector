@@ -3,7 +3,7 @@ import { LIMIT_HARNESS, LIMIT_VERSIONS } from "../../metrics/limits.js";
 
 /** Limits every batching count shares. */
 const SHARED = [
-	"A step is one provider response. Claude Code writes one response as several rows that share a provider message id, and those rows count as one step. A row synced before that id was stored counts as a step of its own, so an old Claude Code session reads as less batched than it was.",
+	"A step is one provider response. Claude Code writes one response as several rows that share a provider message id, and those rows count as one step. The id started a capture era on 2026-08-15. A Claude Code row synced before then counts as a step of its own, and `steps_from_row` counts those steps, so a Claude Code session where it is above zero has unknown batch sizes until it is synced again. pi and Codex keep one response on one row, so a step read from the row is exact there.",
 	"A batch the model asked for is not proof the host ran the calls at once. Some hosts run a step's calls one after another.",
 	LIMIT_HARNESS,
 	LIMIT_VERSIONS,
@@ -29,9 +29,9 @@ export const metrics: MetricDefinition[] = [
 	{
 		id: "tool-batching.multi-call-steps",
 		name: "Steps with more than one tool call",
-		definition: "Steps that issued two or more tool calls.",
+		definition: "Steps that issued two or more tool calls, as a share of the steps that issued at least one. The node records the count, and the share divides it by `steps_with_tools`.",
 		measurement: "counted",
-		unit: "steps per session",
+		unit: "share of steps",
 		denominator: "steps that issued at least one tool call",
 		limitations: [...SHARED],
 	},
@@ -47,9 +47,9 @@ export const metrics: MetricDefinition[] = [
 	{
 		id: "tool-batching.multi-shell-steps",
 		name: "Steps with more than one shell call",
-		definition: "Steps that issued two or more shell calls, out of the steps that issued at least one.",
+		definition: "Steps that issued two or more shell calls, as a share of the steps that issued at least one. The node records the count, and the share divides it by `shell.steps_with_shell`.",
 		measurement: "counted",
-		unit: "steps per session",
+		unit: "share of steps",
 		denominator: "steps that issued at least one shell call",
 		limitations: [...SHARED],
 	},
