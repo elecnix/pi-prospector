@@ -95,6 +95,7 @@ export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
 	"similarity-cluster": NOT_YET_DECIDED,
 	"friction-accumulation": NOT_YET_DECIDED,
 	"tool-inventory-tax": NOT_YET_DECIDED,
+	"tool-batching": NOT_YET_DECIDED,
 	"context-economy": NOT_YET_DECIDED,
 	"cache-economy": NOT_YET_DECIDED,
 	"routing-opportunity": NOT_YET_DECIDED,

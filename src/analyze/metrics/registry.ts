@@ -36,6 +36,7 @@ import { metrics as compressionChecklist } from "../analyzers/compression-checkl
 import { metrics as filesInPlay } from "../analyzers/files-in-play/metrics.js";
 import { metrics as frustrationLexicon } from "../analyzers/frustration-lexicon/metrics.js";
 import { metrics as gitCommands } from "../analyzers/git-commands/metrics.js";
+import { metrics as toolBatching } from "../analyzers/tool-batching/metrics.js";
 import { metrics as gitleaks } from "../analyzers/gitleaks/metrics.js";
 import { metrics as groundedClaims } from "../analyzers/grounded-claims/metrics.js";
 import { metrics as regressionSignal } from "../analyzers/regression-signal/metrics.js";
@@ -125,6 +126,7 @@ const SOURCES: ReadonlyArray<{ owner: string; metrics: MetricDefinition[] }> = [
 	{ owner: "task-tool-mismatch", metrics: taskToolMismatch },
 	{ owner: "time-economy", metrics: timeEconomy },
 	{ owner: "token-units", metrics: tokenUnits },
+	{ owner: "tool-batching", metrics: toolBatching },
 	{ owner: "tool-inventory-tax", metrics: toolInventoryTax },
 	{ owner: "tool-trajectory", metrics: toolTrajectory },
 	{ owner: "trufflehog", metrics: trufflehog },
