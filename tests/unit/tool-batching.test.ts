@@ -57,6 +57,8 @@ describe("shellStatements", () => {
 		["echo `a; b`; c", 2],
 		["v=$(a $(b; c) && d) || e", 2],
 		["(cd sub; make) && echo ok", 3],
+		["find . -name x -exec wc -l {} \\; -print", 1],
+		["echo a\\;b\\&c; d", 2],
 	];
 	for (const [command, n] of cases) {
 		it(`counts ${n} in ${JSON.stringify(command)}`, () => {

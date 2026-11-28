@@ -60,7 +60,11 @@ const LEADING_KEYWORD = /^(?:then|else|do|elif)\s+/;
 
 /** The statements a shell command runs, in order, with comments and blank lines left out. */
 export function shellStatements(command: string): string[] {
-	const stripped = stripCommandText(command.replace(/\\\r?\n/g, " "), "_").replace(COMMENT, "$1");
+	// An escaped character outside quotes is a literal (`find ... -exec rm {} \\;`), so it
+	// cannot separate statements. Quotes are stripped first, where a backslash can be literal.
+	const stripped = stripCommandText(command.replace(/\\\r?\n/g, " "), "_")
+		.replace(/\\./g, "_")
+		.replace(COMMENT, "$1");
 	const executable = collapseSubstitutions(stripped);
 	const out: string[] = [];
 	for (const raw of executable.split(STATEMENT_SEPARATOR)) {
