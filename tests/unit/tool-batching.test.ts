@@ -58,6 +58,8 @@ describe("shellStatements", () => {
 		["v=$(a $(b; c) && d) || e", 2],
 		["(cd sub; make) && echo ok", 3],
 		["make |& tee build.log", 1],
+		["cat log |\n  grep err", 1],
+		["npm ci &&\n  npm test ||\n  echo failed", 3],
 		["find . -name x -exec wc -l {} \\; -print", 1],
 		["echo a\\;b\\&c; d", 2],
 	];
