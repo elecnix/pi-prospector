@@ -47,6 +47,7 @@ import { prOpenedAnalyzer } from "./analyzers/pr-opened/index.js";
 import { repoIdentityAnalyzer } from "./analyzers/repo-identity/index.js";
 import { skillUseAnalyzer } from "./analyzers/skill-use/index.js";
 import { gitCommandsAnalyzer } from "./analyzers/git-commands/index.js";
+import { toolBatchingAnalyzer } from "./analyzers/tool-batching/index.js";
 import { activityWindowsAnalyzer } from "./analyzers/activity-windows/index.js";
 import { delegationOutcomesAnalyzer } from "./analyzers/delegation-outcomes/index.js";
 import { timeEconomyAnalyzer } from "./analyzers/time-economy/index.js";
@@ -103,6 +104,7 @@ export const DEFAULT_ANALYZER_IDS = [
 	"similarity-cluster",
 	"friction-accumulation",
 	"tool-inventory-tax",
+	"tool-batching",
 	"context-economy",
 	"cache-economy",
 	"routing-opportunity",
@@ -256,6 +258,9 @@ export const BUILTIN_ANALYZERS: Analyzer[] = [
 	// The commits, pushes, and pull request merges each session ran. Deterministic,
 	// standalone, one metric node per session; it proposes nothing.
 	gitCommandsAnalyzer,
+	// How much work each step asked for at once: tool calls per step and statements
+	// per shell call. Deterministic, standalone, one metric node per session.
+	toolBatchingAnalyzer,
 	// When each session was running, as merged activity windows. The `concurrency`
 	// output folds them across sessions at read time. Deterministic, standalone.
 	activityWindowsAnalyzer,

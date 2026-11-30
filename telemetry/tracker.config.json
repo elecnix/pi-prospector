@@ -40,6 +40,7 @@
           "similarity-cluster",
           "friction-accumulation",
           "tool-inventory-tax",
+          "tool-batching",
           "context-economy",
           "cache-economy",
           "routing-opportunity",
@@ -90,5 +91,5 @@
     }
   },
   "dailyRowCap": 20000,
-  "maxBodyBytes": 65536
+  "maxBodyBytes": 131072
 }

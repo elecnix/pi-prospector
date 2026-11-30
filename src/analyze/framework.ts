@@ -1181,7 +1181,7 @@ async function db_loadMessages(db: AsyncDatabase, sessionId: string): Promise<Me
 	// money and is never guessed: an unrecorded cost stays null here, not a
 	// silent 0 (see src/sync/parser.ts extractCostUsd).
 	return (await prep(db,
-			"SELECT id, session_id, parent_id, timestamp, role, content_text, content_thinking, tool_calls, tool_results, model, cost_usd, stop_reason, error_message " +
+			"SELECT id, session_id, parent_id, timestamp, role, content_text, content_thinking, tool_calls, tool_results, model, cost_usd, stop_reason, error_message, provider_message_id " +
 			"FROM messages WHERE session_id = ? ORDER BY rowid ASC",
 		)
 		.all(sessionId)) as MessageRow[];
