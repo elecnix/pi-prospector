@@ -372,8 +372,12 @@ export async function countMessages(db: AsyncDatabase, sessionId: string): Promi
 	return ((await prep(db, "SELECT COUNT(*) as c FROM messages WHERE session_id = ?").get(sessionId)) as { c: number }).c;
 }
 
+/** A whole session in transcript order. Exported so a test can read its query plan. */
+export const SESSION_MESSAGES_SQL =
+	"SELECT role, content_text, content_thinking, tool_calls, timestamp FROM messages WHERE session_id = ? ORDER BY rowid ASC";
+
 export async function getSessionMessages(db: AsyncDatabase, sessionId: string): Promise<Array<{ role: string; content_text: string | null; content_thinking: string | null; tool_calls: string | null; timestamp: string | null }>> {
-	return (await prep(db, "SELECT role, content_text, content_thinking, tool_calls, timestamp FROM messages WHERE session_id = ? ORDER BY rowid ASC").all(sessionId)) as any[];
+	return (await prep(db, SESSION_MESSAGES_SQL).all(sessionId)) as any[];
 }
 
 /**
@@ -399,15 +403,20 @@ export async function listSessionIdsByStart(db: AsyncDatabase): Promise<string[]
 	).all()) as Array<{ id: string }>).map((r) => r.id);
 }
 
+/**
+ * A session's assistant messages in transcript order. It must run on
+ * `idx_messages_session_role`: on `idx_messages_role` it reads every assistant
+ * message in the corpus (#430).
+ */
+export const ASSISTANT_GENERATIONS_SQL =
+	"SELECT id, role, content_text, content_thinking, tool_calls, model FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY rowid ASC";
+
 /** A session's assistant messages in transcript order: the generated text and reasoning, and the serving model. */
 export async function getAssistantGenerations(
 	db: AsyncDatabase,
 	sessionId: string,
 ): Promise<AssistantGenerationRow[]> {
-	return (await prep(
-		db,
-		"SELECT id, role, content_text, content_thinking, tool_calls, model FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY rowid ASC",
-	).all(sessionId)) as AssistantGenerationRow[];
+	return (await prep(db, ASSISTANT_GENERATIONS_SQL).all(sessionId)) as AssistantGenerationRow[];
 }
 
 // ── Proposals (v2) ──

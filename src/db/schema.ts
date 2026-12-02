@@ -523,6 +523,11 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 		CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
 		CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source);
 		CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);
+		-- One session's messages of one role (#430). Without it, a query on both
+		-- columns can run on idx_messages_role and read every message of that role
+		-- in the corpus. Building it reads the messages table once, on the first
+		-- migrate after an upgrade.
+		CREATE INDEX IF NOT EXISTS idx_messages_session_role ON messages(session_id, role);
 		CREATE INDEX IF NOT EXISTS idx_background_tasks_session ON background_tasks(session_id);
 		CREATE INDEX IF NOT EXISTS idx_sessions_file ON sessions(file_path);
 		CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
