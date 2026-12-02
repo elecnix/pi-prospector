@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { tempDb, insertSession } from "./helpers.js";
+import { localDayOf } from "../../src/analyze/analyzers/token-units/leaves.js";
 import { leavesOutput, reportOutput } from "../../src/analyze/analyzers/token-units/report.js";
 import type { AnalysisNodeRow, AnalyzerOutputContext } from "../../src/analyze/types.js";
 
@@ -32,8 +33,9 @@ function sumTotals(list: Array<ReturnType<typeof totals>>) {
 }
 
 function tokenNode(sessionId: string, segmentDays: string[]): AnalysisNodeRow {
-	// Midday UTC keeps each segment on the same local day in every timezone the
-	// suite may run in, which the day-label assertions depend on.
+	// The segments sit at midday UTC; the assertions below never spell out a
+	// local day, they derive it through the same `localDayOf` the analyzer uses,
+	// so the suite passes from UTC-11 to UTC+14.
 	const segments = segmentDays.map((day, i) => ({
 		ordinal: i,
 		user_message_id: `u${i + 1}`,
@@ -160,7 +162,7 @@ describe("token-units leaves output", () => {
 		assert.equal(payload.window?.since, "2026-08-15T00:00:00Z");
 		assert.equal(payload.window?.until, "2026-08-16T00:00:00Z");
 		// Daily totals are the history a median is taken over, so both days appear.
-		assert.deepEqual(payload.daily.map((d) => d.day), ["2026-08-14", "2026-08-15"]);
+		assert.deepEqual(payload.daily.map((d) => d.day), [localDayOf("2026-08-14T12:00:00Z"), localDayOf("2026-08-15T12:00:00Z")]);
 		assert.equal(payload.daily[0]!.mite, 1);
 		assert.equal(payload.daily[1]!.mite, 2);
 	});
@@ -170,8 +172,8 @@ describe("token-units leaves output", () => {
 		try {
 			const json = await leavesOutput.render(ctx);
 			const payload = JSON.parse(json[0]!.content) as { days: string[]; daily: Array<{ day: string }> };
-			assert.deepEqual(payload.days, ["2026-08-15"], "days names the range the leaves cover");
-			assert.deepEqual(payload.daily.map((d) => d.day), ["2026-08-14", "2026-08-15"], "daily keeps every day");
+			assert.deepEqual(payload.days, [localDayOf("2026-08-15T12:00:00Z")], "days names the range the leaves cover");
+			assert.deepEqual(payload.daily.map((d) => d.day), [localDayOf("2026-08-14T12:00:00Z"), localDayOf("2026-08-15T12:00:00Z")], "daily keeps every day");
 		} finally {
 			await close();
 		}
