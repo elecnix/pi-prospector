@@ -550,6 +550,12 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 		CREATE INDEX IF NOT EXISTS idx_nodes_output ON analysis_nodes(output_key);
 		CREATE INDEX IF NOT EXISTS idx_nodes_session ON analysis_nodes(session_id);
 		CREATE INDEX IF NOT EXISTS idx_nodes_analyzer ON analysis_nodes(analyzer_id);
+		-- One session's nodes of one analyzer. Without it, a query on both columns
+		-- can run on idx_nodes_analyzer and read every node that analyzer ever
+		-- wrote, across the corpus, to find one session's. The lineage heads run
+		-- once per analyzer per session. Building it reads analysis_nodes once, on
+		-- the first migrate after an upgrade.
+		CREATE INDEX IF NOT EXISTS idx_nodes_session_analyzer ON analysis_nodes(session_id, analyzer_id);
 
 		CREATE INDEX IF NOT EXISTS idx_edges_from ON analysis_edges(from_node_id);
 		CREATE INDEX IF NOT EXISTS idx_edges_to ON analysis_edges(to_ref_id, edge_kind);
