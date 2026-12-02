@@ -15,15 +15,34 @@ function totals(unit: number) {
 	return { input: unit, output: 0, cache_read: 0, cache_write: 0, equivalents: unit, mite: unit / 1_000_000, calls: 1 };
 }
 
+/** A node's totals are the sum of its segments, as the analyzer writes them. */
+function sumTotals(list: Array<ReturnType<typeof totals>>) {
+	return list.reduce(
+		(acc, t) => ({
+			input: acc.input + t.input,
+			output: acc.output + t.output,
+			cache_read: acc.cache_read + t.cache_read,
+			cache_write: acc.cache_write + t.cache_write,
+			equivalents: acc.equivalents + t.equivalents,
+			mite: acc.mite + t.mite,
+			calls: acc.calls + t.calls,
+		}),
+		{ input: 0, output: 0, cache_read: 0, cache_write: 0, equivalents: 0, mite: 0, calls: 0 },
+	);
+}
+
 function tokenNode(sessionId: string, segmentDays: string[]): AnalysisNodeRow {
+	// Midday UTC keeps each segment on the same local day in every timezone the
+	// suite may run in, which the day-label assertions depend on.
 	const segments = segmentDays.map((day, i) => ({
 		ordinal: i,
 		user_message_id: `u${i + 1}`,
-		started_at: `${day}T10:00:00Z`,
-		ended_at: `${day}T10:05:00Z`,
+		started_at: `${day}T12:00:00Z`,
+		ended_at: `${day}T12:05:00Z`,
 		totals: totals((i + 1) * 1_000_000),
 		models: ["frontier"],
 	}));
+	const nodeTotals = sumTotals(segments.map((s) => s.totals));
 	return {
 		id: `node-${sessionId}`,
 		session_id: sessionId,
@@ -37,8 +56,8 @@ function tokenNode(sessionId: string, segmentDays: string[]): AnalysisNodeRow {
 			unit: "MITE",
 			equivalents_per_mite: 1_000_000,
 			weights: { input: 1, output: 15, cache_read: 0.1, cache_write: 1.25 },
-			totals: totals(segments.length),
-			by_model: { frontier: totals(segments.length) },
+			totals: nodeTotals,
+			by_model: { frontier: nodeTotals },
 			segments,
 			coverage: { assistant_rows: segments.length, calls_without_usage: 0, rows_without_key: 0, billed_calls: segments.length },
 		}),
@@ -114,12 +133,13 @@ describe("token-units leaves output", () => {
 			assert.equal(json[0]!.mediaType, "application/json");
 			assert.equal(json[0]!.filename, "token-leaves-all.json");
 
-			// The render instant is the one field two renders legitimately differ
-			// on; every figure must be the same.
+			// Exact equality, no carve-outs: the page adds its own render stamp on
+			// top of this payload, and nothing else may differ.
 			const fromPage = pagePayload(page[0]!.content) as Record<string, unknown>;
 			const fromJson = JSON.parse(json[0]!.content) as Record<string, unknown>;
+			assert.ok(typeof fromPage["generatedAt"] === "string", "the page carries its render stamp");
+			assert.equal(fromJson["generatedAt"], undefined, "the shared payload carries none");
 			delete fromPage["generatedAt"];
-			delete fromJson["generatedAt"];
 			assert.deepEqual(fromJson, fromPage);
 		} finally {
 			await close();

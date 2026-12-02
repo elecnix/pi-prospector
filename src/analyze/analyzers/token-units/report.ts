@@ -150,7 +150,6 @@ function buildPayload(
 ): Record<string, unknown> {
 	return {
 		day: label,
-		generatedAt: new Date().toISOString(),
 		window,
 		leaves: built.leaves.map(leafTuple),
 		totals: {
@@ -186,7 +185,10 @@ function renderPage(payloadObject: Record<string, unknown>): string {
 	const label = String(payloadObject.day ?? "");
 	// The payload is parsed at runtime, never interpolated into markup, so a
 	// project or class name containing markup cannot break out of it.
-	const payload = JSON.stringify(payloadObject).replace(/</g, "\\u003c");
+	// The render stamp is added here rather than in `buildPayload`: it is page
+	// metadata, and stamping it inside the shared object would make the JSON
+	// output differ from the page's payload on every pair of renders.
+	const payload = JSON.stringify({ ...payloadObject, generatedAt: new Date().toISOString() }).replace(/</g, "\\u003c");
 
 	return `<!doctype html>
 <html lang="en" data-theme="auto">
@@ -322,7 +324,7 @@ export const leavesOutput: AnalyzerOutput = {
 		id: "leaves",
 		label: "Report payload (JSON)",
 		description:
-			"The exact payload the HTML report embeds: leaves as tuples, totals, per-day history and coverage. Same options as the report, plus since=<ISO instant> and until=<ISO instant> for a rolling window. Options: day=YYYY-MM-DD|all (default today), since, until, previews=false.",
+			"The exact payload the HTML report embeds, apart from the page's own render timestamp: leaves as tuples, totals, per-day history and coverage. Same options as the report, plus since=<ISO instant> and until=<ISO instant> for a rolling window. Options: day=YYYY-MM-DD|all (default today), since, until, previews=false.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
 		const { payload, built, label } = await payloadOf(ctx);
