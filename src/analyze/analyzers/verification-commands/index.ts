@@ -103,7 +103,11 @@ export const VERIFICATION_COMMANDS_DEF: AnalyzerDef = {
 export const VERIFICATION_COMMANDS_VERSION: AnalyzerVersion = {
 	analyzerId: VERIFICATION_COMMANDS_DEF.id,
 	major: 1,
-	minor: 0,
+	// 1.1: each command is its own subject. The lineage repair (#419) ran once per
+	// analyzer, and on an index where it ran before 1.1 it linked a session's verdicts
+	// under one subject, so only one stayed current. It reads current nodes only and
+	// cannot undo that, so `--revise minor` redraws each verdict under its command.
+	minor: 1,
 	implementationKind: "in_process_llm",
 	codeRef: "src/analyze/analyzers/verification-commands/index.ts",
 };
