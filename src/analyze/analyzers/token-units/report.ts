@@ -1,13 +1,16 @@
 /**
- * The two outputs `token-units` declares.
+ * The three outputs `token-units` declares.
  *
  *   `report`  — a self-contained HTML page: a hero figure, a nested
  *               square-in-square treemap whose hierarchy the reader can
  *               re-order, per-dimension tables, and a table view.
  *   `classes` — the same data as a CSV of classes and their cost in tokens,
  *               for anything that is not a browser.
+ *   `leaves`  — the page's own payload as JSON, for a page built elsewhere
+ *               (the friction report draws one static treemap from it).
  *
- * Both fold the same leaf list, so the page and the CSV cannot disagree.
+ * All three fold the same leaf list, and the page and the JSON come from one
+ * `buildPayload`, so no two outputs can disagree.
  *
  * On colour. A treemap sets arbitrary rectangles side by side, which makes it an
  * all-pairs form for colourblind safety, and only three hues clear the
@@ -41,27 +44,59 @@ function localToday(): string {
  * every indexed session is a legitimate question, and silently forcing a single
  * day would make it unaskable.
  */
-function readOptions(ctx: AnalyzerOutputContext): { day?: string; previews: boolean; label: string } {
+interface WindowOptions {
+	day?: string;
+	since?: string;
+	until?: string;
+	previews: boolean;
+	label: string;
+	/** The rolling window, when one was asked for. */
+	window: { since: string; until: string } | null;
+}
+
+function readOptions(ctx: AnalyzerOutputContext): WindowOptions {
 	const raw = (ctx.options.day ?? "").trim();
+	const since = (ctx.options.since ?? "").trim();
+	const until = (ctx.options.until ?? "").trim();
 	const previews = ctx.options.previews !== "false";
-	if (raw === "all") return { previews, label: "all indexed sessions" };
+	if ((since || until) && raw) {
+		throw new Error("day cannot be combined with since/until: a day is a local calendar window and since/until is a rolling one");
+	}
+	if (since || until) {
+		// One endpoint is allowed: `since` alone means "from then until now", and
+		// `until` alone means "everything before then". A report that counts
+		// since the previous report has no end, so requiring both would refuse
+		// the common case.
+		const label = since && until ? `${since} to ${until}` : since ? `since ${since}` : `before ${until}`;
+		return { since: since || undefined, until: until || undefined, previews, label, window: { since: since || "", until: until || "" } };
+	}
+	if (raw === "all") return { previews, label: "all indexed sessions", window: null };
 	const day = raw === "" ? localToday() : raw;
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
 		throw new Error(`day must be YYYY-MM-DD or 'all', got '${day}'`);
 	}
-	return { day, previews, label: day };
+	return { day, previews, label: day, window: null };
 }
 
-async function gather(ctx: AnalyzerOutputContext): Promise<{ built: BuildLeavesResult; day?: string; label: string; previews: boolean }> {
-	const { day, previews, label } = readOptions(ctx);
+async function gather(
+	ctx: AnalyzerOutputContext,
+): Promise<{ built: BuildLeavesResult; label: string; previews: boolean; window: { since: string; until: string } | null }> {
+	const { day, since, until, previews, label, window } = readOptions(ctx);
 	const built = await buildLeaves({
 		db: ctx.db,
 		tokenNodes: await ctx.ownNodes,
 		classNodes: await ctx.getNodes("request-classes"),
 		day,
+		since,
+		until,
 		previews,
 	});
-	return { built, day, label, previews };
+	return { built, label, previews, window };
+}
+
+/** The filename day: a window has no single day, so it renders as `window`. */
+function filenameDay(label: string): string {
+	return label === "all indexed sessions" ? "all" : /^\d{4}-\d{2}-\d{2}$/.test(label) ? label : "window";
 }
 
 function fmtMite(n: number): string {
@@ -81,15 +116,14 @@ export const reportOutput: AnalyzerOutput = {
 			"A self-contained page: total MITE, a nested treemap of where it went, and per-class, per-model, per-project and per-hour tables. Options: day=YYYY-MM-DD|all (default today), previews=false to leave request text out.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
-		const { built, label, previews } = await gather(ctx);
+		const { built, label, previews, window } = await gather(ctx);
 		const cfg = (ctx.config as unknown as TokenUnitsConfig) ?? DEFAULT_TOKEN_UNITS_CONFIG;
-		const filenameDay = label === "all indexed sessions" ? "all" : label;
 
 		return [
 			{
-				filename: `token-report-${filenameDay}.html`,
+				filename: `token-report-${filenameDay(label)}.html`,
 				mediaType: "text/html",
-				content: renderPage(built, label, cfg, previews),
+				content: renderPage(built, label, cfg, previews, window),
 				summary: `${fmtMite(built.totals.mite)} MITE over ${built.sessionsWithSpend} session(s)`,
 			},
 		];
@@ -101,12 +135,24 @@ function leafTuple(l: Leaf): unknown[] {
 	return [l.source, l.project, l.className, l.sessionLabel, l.model, l.hour, l.totals.mite, l.totals.calls, l.preview];
 }
 
-function renderPage(built: BuildLeavesResult, label: string, cfg: TokenUnitsConfig, previews: boolean): string {
-	// The payload is parsed at runtime, never interpolated into markup, so a
-	// project or class name containing markup cannot break out of it.
-	const payload = JSON.stringify({
+/**
+ * The one payload both the page and the JSON output carry.
+ *
+ * `leaves` is emitted by re-using this exact object, so a number a reader sees
+ * in `token-report.html` and a number drawn by another page are the same
+ * computed value, not two implementations that agree today.
+ */
+function buildPayload(
+	built: BuildLeavesResult,
+	label: string,
+	cfg: TokenUnitsConfig,
+	previews: boolean,
+	window: { since: string; until: string } | null,
+): Record<string, unknown> {
+	return {
 		day: label,
 		generatedAt: new Date().toISOString(),
+		window,
 		leaves: built.leaves.map(leafTuple),
 		totals: {
 			mite: built.totals.mite,
@@ -116,6 +162,8 @@ function renderPage(built: BuildLeavesResult, label: string, cfg: TokenUnitsConf
 			cacheRead: built.totals.cache_read,
 			cacheWrite: built.totals.cache_write,
 		},
+		daily: built.daily,
+		days: built.days,
 		coverage: built.coverage,
 		sessionsWithSpend: built.sessionsWithSpend,
 		classifiedSessions: built.classifiedSessions,
@@ -125,7 +173,13 @@ function renderPage(built: BuildLeavesResult, label: string, cfg: TokenUnitsConf
 		equivalentsPerMite: EQUIVALENTS_PER_MITE,
 		previews,
 		palette: PALETTE,
-	}).replace(/</g, "\\u003c");
+	};
+}
+
+function renderPage(built: BuildLeavesResult, label: string, cfg: TokenUnitsConfig, previews: boolean, window: { since: string; until: string } | null): string {
+	// The payload is parsed at runtime, never interpolated into markup, so a
+	// project or class name containing markup cannot break out of it.
+	const payload = JSON.stringify(buildPayload(built, label, cfg, previews, window)).replace(/</g, "\\u003c");
 
 	return `<!doctype html>
 <html lang="en" data-theme="auto">
@@ -211,7 +265,6 @@ export const classCostsOutput: AnalyzerOutput = {
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
 		const { built, label } = await gather(ctx);
 		const costs = classCosts(built.leaves, built.totals.mite);
-		const filenameDay = label === "all indexed sessions" ? "all" : label;
 
 		const header = [
 			"class",
@@ -236,10 +289,45 @@ export const classCostsOutput: AnalyzerOutput = {
 
 		return [
 			{
-				filename: `token-classes-${filenameDay}.csv`,
+				filename: `token-classes-${filenameDay(label)}.csv`,
 				mediaType: "text/csv",
 				content: [header.join(","), ...rows.map((r) => r.join(","))].join("\n") + "\n",
 				summary: `${costs.length} class(es) over ${fmtMite(built.totals.mite)} MITE`,
+			},
+		];
+	},
+};
+
+// ── the page's payload as JSON ──
+
+/**
+ * The same payload the HTML page embeds, as a file.
+ *
+ * The friction report draws its own small, static treemap beside the daily
+ * report, and it must draw the daily report's numbers. Emitting the page's
+ * payload rather than a second fold makes that a structural fact instead of a
+ * promise. `window` and `daily` are here for that reader: `daily` is the
+ * history its medians are taken over, and `window` names the rolling range the
+ * leaves were kept to.
+ */
+export const leavesOutput: AnalyzerOutput = {
+	def: {
+		id: "leaves",
+		label: "Report payload (JSON)",
+		description:
+			"The exact payload the HTML report embeds: leaves as tuples, totals, per-day history and coverage. Same options as the report, plus since=<ISO instant> and until=<ISO instant> for a rolling window. Options: day=YYYY-MM-DD|all (default today), since, until, previews=false.",
+	},
+	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
+		const { built, label, previews, window } = await gather(ctx);
+		const cfg = (ctx.config as unknown as TokenUnitsConfig) ?? DEFAULT_TOKEN_UNITS_CONFIG;
+		const payload = buildPayload(built, label, cfg, previews, window);
+
+		return [
+			{
+				filename: `token-leaves-${filenameDay(label)}.json`,
+				mediaType: "application/json",
+				content: JSON.stringify(payload),
+				summary: `${fmtMite(built.totals.mite)} MITE over ${built.sessionsWithSpend} session(s)`,
 			},
 		];
 	},
