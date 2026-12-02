@@ -74,7 +74,7 @@ export interface BuildLeavesResult {
 	 * A windowed report would otherwise have no baseline to compare against.
 	 */
 	daily: DailySpend[];
-	/** Days present in the data, ascending — for a report that names its range. */
+	/** The days the returned leaves cover, ascending — for a report that names its range. */
 	days: string[];
 }
 
@@ -202,6 +202,9 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 	const totals = emptyTotals();
 	const coverage = { assistantRows: 0, callsWithoutUsage: 0, rowsWithoutKey: 0 };
 	const dayMite = new Map<string, { mite: number; calls: number }>();
+	// The range the leaves cover, which a window narrows; `dayMite` stays the
+	// whole corpus because it is the baseline a window is read against.
+	const daysSeen = new Set<string>();
 	const sinceMs = opts.since ? Date.parse(opts.since) : null;
 	const untilMs = opts.until ? Date.parse(opts.until) : null;
 	if (sinceMs !== null && Number.isNaN(sinceMs)) throw new Error(`since is not a date: '${opts.since}'`);
@@ -249,6 +252,7 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 			if (!inWindow(seg.started_at, day)) continue;
 
 			sessionHadSpend = true;
+			if (day) daysSeen.add(day);
 			mergeTotals(totals, seg.totals);
 
 			const named = seg.user_message_id ? (byMessage?.get(seg.user_message_id) ?? []) : [];
@@ -299,7 +303,7 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 		truncatedRequests,
 		coverage,
 		daily: [...dayMite.entries()].map(([day, v]) => ({ day, mite: v.mite, calls: v.calls })).sort((a, b) => a.day.localeCompare(b.day)),
-		days: [...dayMite.keys()].sort(),
+		days: [...daysSeen].sort(),
 	};
 }
 

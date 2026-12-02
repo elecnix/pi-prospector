@@ -83,7 +83,7 @@ function classNode(sessionId: string): AnalysisNodeRow {
 
 async function context(options: Record<string, string>): Promise<{ ctx: AnalyzerOutputContext; close: () => Promise<void> }> {
 	const { db, close } = await tempDb();
-	await insertSession(db, "s-1", "/Users/x/Source/alpha/main/a.jsonl", "pi");
+	await insertSession(db, "s-1", "/Users/x/Source/alpha/main/a.jsonl", "", "pi");
 	const nodes = [tokenNode("s-1", ["2026-08-14", "2026-08-15"])];
 	return {
 		ctx: {
@@ -143,6 +143,18 @@ describe("token-units leaves output", () => {
 		assert.deepEqual(payload.daily.map((d) => d.day), ["2026-08-14", "2026-08-15"]);
 		assert.equal(payload.daily[0]!.mite, 1);
 		assert.equal(payload.daily[1]!.mite, 2);
+	});
+
+	it("keeps days to the days the leaves cover, while daily keeps the corpus history", async () => {
+		const { ctx, close } = await context({ since: "2026-08-15T00:00:00Z", until: "2026-08-16T00:00:00Z", previews: "false" });
+		try {
+			const json = await leavesOutput.render(ctx);
+			const payload = JSON.parse(json[0]!.content) as { days: string[]; daily: Array<{ day: string }> };
+			assert.deepEqual(payload.days, ["2026-08-15"], "days names the range the leaves cover");
+			assert.deepEqual(payload.daily.map((d) => d.day), ["2026-08-14", "2026-08-15"], "daily keeps every day");
+		} finally {
+			await close();
+		}
 	});
 
 	it("refuses a request that mixes a day with a since/until window", async () => {

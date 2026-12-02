@@ -116,14 +116,13 @@ export const reportOutput: AnalyzerOutput = {
 			"A self-contained page: total MITE, a nested treemap of where it went, and per-class, per-model, per-project and per-hour tables. Options: day=YYYY-MM-DD|all (default today), previews=false to leave request text out.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
-		const { built, label, previews, window } = await gather(ctx);
-		const cfg = (ctx.config as unknown as TokenUnitsConfig) ?? DEFAULT_TOKEN_UNITS_CONFIG;
+		const { payload, built, label } = await payloadOf(ctx);
 
 		return [
 			{
 				filename: `token-report-${filenameDay(label)}.html`,
 				mediaType: "text/html",
-				content: renderPage(built, label, cfg, previews, window),
+				content: renderPage(payload),
 				summary: `${fmtMite(built.totals.mite)} MITE over ${built.sessionsWithSpend} session(s)`,
 			},
 		];
@@ -176,10 +175,18 @@ function buildPayload(
 	};
 }
 
-function renderPage(built: BuildLeavesResult, label: string, cfg: TokenUnitsConfig, previews: boolean, window: { since: string; until: string } | null): string {
+/** The payload and the folded leaves both outputs are built from. */
+async function payloadOf(ctx: AnalyzerOutputContext): Promise<{ payload: Record<string, unknown>; built: BuildLeavesResult; label: string }> {
+	const { built, label, previews, window } = await gather(ctx);
+	const cfg = (ctx.config as unknown as TokenUnitsConfig) ?? DEFAULT_TOKEN_UNITS_CONFIG;
+	return { payload: buildPayload(built, label, cfg, previews, window), built, label };
+}
+
+function renderPage(payloadObject: Record<string, unknown>): string {
+	const label = String(payloadObject.day ?? "");
 	// The payload is parsed at runtime, never interpolated into markup, so a
 	// project or class name containing markup cannot break out of it.
-	const payload = JSON.stringify(buildPayload(built, label, cfg, previews, window)).replace(/</g, "\\u003c");
+	const payload = JSON.stringify(payloadObject).replace(/</g, "\\u003c");
 
 	return `<!doctype html>
 <html lang="en" data-theme="auto">
@@ -318,9 +325,7 @@ export const leavesOutput: AnalyzerOutput = {
 			"The exact payload the HTML report embeds: leaves as tuples, totals, per-day history and coverage. Same options as the report, plus since=<ISO instant> and until=<ISO instant> for a rolling window. Options: day=YYYY-MM-DD|all (default today), since, until, previews=false.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
-		const { built, label, previews, window } = await gather(ctx);
-		const cfg = (ctx.config as unknown as TokenUnitsConfig) ?? DEFAULT_TOKEN_UNITS_CONFIG;
-		const payload = buildPayload(built, label, cfg, previews, window);
+		const { payload, built, label } = await payloadOf(ctx);
 
 		return [
 			{
