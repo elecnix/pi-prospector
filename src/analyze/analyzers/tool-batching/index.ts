@@ -29,7 +29,7 @@ import { computeConfigHash, shortHash } from "../../input-hash.js";
 import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { Type, type Static } from "typebox";
 import { DEFAULT_TOOL_BATCHING_CONFIG, type ToolBatchingConfig } from "./config.js";
-import { CALLS_PER_STEP, SHELL_BATCHING, measureToolBatching } from "./detect.js";
+import { CALLS_PER_STEP, HOUR_BUCKET, SHELL_BATCHING, measureToolBatching } from "./detect.js";
 
 /** The properties a tool-batching node carries in its `contentJson`. */
 export const TOOL_BATCHING_PROPERTIES = Type.Object({
@@ -41,6 +41,7 @@ export const TOOL_BATCHING_PROPERTIES = Type.Object({
 	steps_from_row: Type.Number(),
 	calls_per_step: CALLS_PER_STEP,
 	shell: SHELL_BATCHING,
+	by_hour: Type.Record(Type.String(), HOUR_BUCKET),
 });
 export type ToolBatchingProperties = Static<typeof TOOL_BATCHING_PROPERTIES>;
 
