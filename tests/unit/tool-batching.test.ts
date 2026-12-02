@@ -36,6 +36,23 @@ function calls(...list: Array<[string, Record<string, unknown>]>): string {
 	return JSON.stringify(list.map(([name, args], i) => ({ id: `c${seq}-${i}`, name, arguments: args })));
 }
 
+describe("tool-batching by_hour", () => {
+	it("attributes each step to the UTC hour of its call, so a session spanning midnight splits", () => {
+		const rows = [
+			row("user", { timestamp: "2026-12-01T23:00:00Z" }),
+			row("assistant", { timestamp: "2026-12-01T23:30:00Z", tool_calls: calls(["bash", { command: "a; b" }]) }),
+			row("assistant", {
+				timestamp: "2026-12-02T00:10:00Z",
+				tool_calls: calls(["bash", { command: "c" }], ["read", { path: "x" }]),
+			}),
+		];
+		const m = measureToolBatching(rows, DEFAULT_TOOL_BATCHING_CONFIG);
+		assert.deepEqual(Object.keys(m.by_hour).sort(), ["2026-12-01T23", "2026-12-02T00"]);
+		assert.deepEqual(m.by_hour["2026-12-01T23"], { steps: 1, calls: 1, multi: 0, shell_calls: 1, statements: 2 });
+		assert.deepEqual(m.by_hour["2026-12-02T00"], { steps: 1, calls: 2, multi: 1, shell_calls: 1, statements: 1 });
+	});
+});
+
 describe("shellStatements", () => {
 	const cases: Array<[string, number]> = [
 		["npm test", 1],

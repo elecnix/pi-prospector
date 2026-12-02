@@ -29,7 +29,7 @@ import { computeConfigHash, shortHash } from "../../input-hash.js";
 import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { Type, type Static } from "typebox";
 import { DEFAULT_TOOL_BATCHING_CONFIG, type ToolBatchingConfig } from "./config.js";
-import { CALLS_PER_STEP, SHELL_BATCHING, measureToolBatching } from "./detect.js";
+import { CALLS_PER_STEP, HOUR_BUCKET, SHELL_BATCHING, measureToolBatching } from "./detect.js";
 
 /** The properties a tool-batching node carries in its `contentJson`. */
 export const TOOL_BATCHING_PROPERTIES = Type.Object({
@@ -41,6 +41,7 @@ export const TOOL_BATCHING_PROPERTIES = Type.Object({
 	steps_from_row: Type.Number(),
 	calls_per_step: CALLS_PER_STEP,
 	shell: SHELL_BATCHING,
+	by_hour: Type.Record(Type.String(), HOUR_BUCKET),
 });
 export type ToolBatchingProperties = Static<typeof TOOL_BATCHING_PROPERTIES>;
 
@@ -57,8 +58,9 @@ export const TOOL_BATCHING_DEF: AnalyzerDef = {
 export const TOOL_BATCHING_VERSION: AnalyzerVersion = {
 	analyzerId: TOOL_BATCHING_DEF.id,
 	// 1.0: calls per step and statements per shell call.
+	// 1.1: the same counts split by UTC hour, so each call lands on its own day.
 	major: 1,
-	minor: 0,
+	minor: 1,
 	implementationKind: "deterministic",
 	codeRef: "src/analyze/analyzers/tool-batching/index.ts",
 };
@@ -71,7 +73,7 @@ function resolveConfig(raw: unknown): ToolBatchingConfig {
 function toolBatchingFingerprint(messages: readonly MessageRow[]): string {
 	return shortHash(
 		messages
-			.map((m) => [m.id, m.role, m.provider_message_id ?? "", m.tool_calls ? shortHash(m.tool_calls) : ""].join(":"))
+			.map((m) => [m.id, m.role, m.provider_message_id ?? "", m.tool_calls ? shortHash(m.tool_calls) : "", m.timestamp ?? ""].join(":"))
 			.join("\n"),
 	);
 }
