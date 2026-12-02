@@ -42,6 +42,18 @@ export const SHELL_BATCHING = Type.Object({
 	statements_per_call: STATEMENTS_PER_CALL,
 });
 
+/** One UTC hour's share of a session's batching, so a reader can place each call on its own day. */
+export const HOUR_BUCKET = Type.Object({
+	/** Steps that issued at least one tool call in this hour. */
+	steps: Type.Number(),
+	calls: Type.Number(),
+	/** Steps that issued two or more tool calls. */
+	multi: Type.Number(),
+	shell_calls: Type.Number(),
+	statements: Type.Number(),
+});
+export type HourBucket = Static<typeof HOUR_BUCKET>;
+
 export const TOOL_BATCHING_MEASURE = Type.Object({
 	/** Steps that issued at least one tool call. */
 	steps_with_tools: Type.Number(),
@@ -59,6 +71,13 @@ export const TOOL_BATCHING_MEASURE = Type.Object({
 	steps_from_row: Type.Number(),
 	calls_per_step: CALLS_PER_STEP,
 	shell: SHELL_BATCHING,
+	/**
+	 * The same counts split by the UTC hour each call was made in, keyed
+	 * `YYYY-MM-DDTHH`. A session that runs past midnight therefore lands on two
+	 * days, and a reader converts the hours to its own days at read time,
+	 * because a day is the reader's timezone and not a property of the session.
+	 */
+	by_hour: Type.Record(Type.String(), HOUR_BUCKET),
 });
 export type ToolBatchingMeasure = Static<typeof TOOL_BATCHING_MEASURE>;
 
@@ -67,6 +86,14 @@ export function measureToolBatching(messages: readonly MessageRow[], config: Too
 	const shellNames = new Set(config.shellToolNames.map((n) => n.toLowerCase()));
 	const steps = toolSteps(buildToolStream([...messages]).invocations);
 	const rowsWithoutStepId = new Set(messages.filter((r) => r.provider_message_id == null).map((r) => r.id));
+	const timestampOf = new Map<string, string | null>();
+	for (const r of messages) timestampOf.set(r.id, r.timestamp);
+	const hourOf = (id: string): string | null => {
+		const ts = timestampOf.get(id);
+		if (!ts) return null;
+		const d = new Date(ts);
+		return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 13);
+	};
 	const m: ToolBatchingMeasure = {
 		steps_with_tools: steps.length,
 		tool_calls: 0,
@@ -83,6 +110,7 @@ export function measureToolBatching(messages: readonly MessageRow[], config: Too
 			multi_shell_steps: 0,
 			statements_per_call: { one: 0, two: 0, three_to_five: 0, six_or_more: 0 },
 		},
+		by_hour: {},
 	};
 
 	for (const step of steps) {
@@ -92,6 +120,16 @@ export function measureToolBatching(messages: readonly MessageRow[], config: Too
 		m.max_calls_per_step = Math.max(m.max_calls_per_step, n);
 		const bucket = (["one", "two", "three", "four"] as const)[n - 1] ?? "five_or_more";
 		m.calls_per_step[bucket]++;
+
+		const first = step.invocations[0];
+		const hour = first ? hourOf(first.messageId) : null;
+		const h = hour ? (m.by_hour[hour] ?? { steps: 0, calls: 0, multi: 0, shell_calls: 0, statements: 0 }) : null;
+		if (hour && h) m.by_hour[hour] = h;
+		if (h) {
+			h.steps++;
+			h.calls += n;
+			if (n > 1) h.multi++;
+		}
 
 		let shellInStep = 0;
 		for (const inv of step.invocations) {
@@ -105,6 +143,10 @@ export function measureToolBatching(messages: readonly MessageRow[], config: Too
 			m.shell.statements += statements.length;
 			m.shell.programs += statements.reduce((sum, s) => sum + pipelinePrograms(s).length, 0);
 			if (statements.length > 1) m.shell.multi_statement_calls++;
+			if (h) {
+				h.shell_calls++;
+				h.statements += statements.length;
+			}
 			const k = statements.length;
 			m.shell.statements_per_call[k === 1 ? "one" : k === 2 ? "two" : k <= 5 ? "three_to_five" : "six_or_more"]++;
 		}

@@ -5,6 +5,7 @@ import { LIMIT_HARNESS, LIMIT_VERSIONS } from "../../metrics/limits.js";
 const SHARED = [
 	"A step is one provider response. Claude Code writes one response as several rows that share a provider message id, and those rows count as one step. The id started a capture era on 2026-08-15. A Claude Code row synced before then counts as a step of its own, and `steps_from_row` counts those steps, so a Claude Code session where it is above zero has unknown batch sizes until it is synced again. pi and Codex keep one response on one row, so a step read from the row is exact there.",
 	"A batch the model asked for is not proof the host ran the calls at once. Some hosts run a step's calls one after another.",
+	"`by_hour` splits the same counts by the UTC hour each step's calls were made in, so a reader places every call on its own day rather than on the day the session started. Hours convert exactly to a local day at a whole-hour offset, and an offset with a half hour can place a call near midnight on the neighbouring day.",
 	LIMIT_HARNESS,
 	LIMIT_VERSIONS,
 ];
