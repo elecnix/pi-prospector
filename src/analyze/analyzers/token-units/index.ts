@@ -25,7 +25,7 @@ import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { computeConfigHash } from "../../input-hash.js";
 import { DEFAULT_TOKEN_UNITS_CONFIG, DEFAULT_WEIGHTS, type TokenUnitsConfig } from "./config.js";
 import { foldSessionUnits, TokenUnitsProperties, type UsageRow } from "./fold.js";
-import { classCostsOutput, reportOutput } from "./report.js";
+import { classCostsOutput, leavesOutput, reportOutput } from "./report.js";
 
 export * from "./config.js";
 export * from "./fold.js";
@@ -60,7 +60,7 @@ export const tokenUnitsAnalyzer: Analyzer = {
 		label: "default",
 	},
 
-	outputs: [reportOutput, classCostsOutput],
+	outputs: [reportOutput, classCostsOutput, leavesOutput],
 
 	async plan(ctx: AnalyzerPlanContext): Promise<AnalysisUnit[]> {
 		if (ctx.messages.length === 0) return [];
