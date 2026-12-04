@@ -535,13 +535,15 @@ export async function getSessionMessageRows(db: AsyncDatabase, sessionId: string
 		.all(sessionId)) as MessageRow[];
 }
 
+/** The query behind {@link getNodesByAnalyzer} without `asOf`: its parameters are the analyzer id, then the session id. */
+export const NODES_BY_ANALYZER_SQL = "SELECT * FROM live_nodes WHERE analyzer_id = ? AND session_id = ? ORDER BY created_at ASC, id ASC";
+
 export async function getNodesByAnalyzer(db: AsyncDatabase, analyzerId: string, sessionId: string, asOf?: string): Promise<AnalysisNodeRow[]> {
 	if (asOf) {
 		return (await prep(db, "SELECT * FROM analysis_nodes WHERE analyzer_id = ? AND session_id = ? AND created_at <= ? AND (retracted_at IS NULL OR retracted_at > ?) ORDER BY created_at ASC, id ASC")
 			.all(analyzerId, sessionId, asOf, asOf)) as AnalysisNodeRow[];
 	}
-	return (await prep(db, "SELECT * FROM live_nodes WHERE analyzer_id = ? AND session_id = ? ORDER BY created_at ASC, id ASC")
-		.all(analyzerId, sessionId)) as AnalysisNodeRow[];
+	return (await prep(db, NODES_BY_ANALYZER_SQL).all(analyzerId, sessionId)) as AnalysisNodeRow[];
 }
 
 /**
