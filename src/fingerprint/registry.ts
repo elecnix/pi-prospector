@@ -47,16 +47,36 @@ export function collectContributors(analyzers: readonly Analyzer[], core: readon
 
 const NOT_YET_DECIDED = "not yet decided";
 const SECRET_SCANNER = "secret scanner: findings must never leave the machine";
+const SELF_CALIBRATED = "calibrated on the person's own corpus: its counts do not compare across corpora";
 const MODEL_NAMED_CLASSES = "free text: the model names its own request classes, so no fixed list can hold them";
 /** regression-attribution resolves a blame only to a pull request a local session opened, which few blames are. */
 const REGRESSION_ATTRIBUTION = "regression attribution: nodes on under 1% of sessions";
+/** regression-prevention groups the verdicts into one corpus-wide node; the regressions section counts the same classes per session. */
+const REGRESSION_PREVENTION = "corpus aggregate of regression-verdict: measured through it";
+/** An analyzer whose output only feeds another one, whose section measures it. */
+const inputTo = (analyzerId: string) => `input to ${analyzerId}: measured through it`;
+const INPUT_TO_PROMPT_FORM = inputTo("prompt-form");
+const INPUT_TO_FRUSTRATION_LEXICON = inputTo("frustration-lexicon");
+const INPUT_TO_TURN_FRUSTRATION = inputTo("turn-frustration");
+/** verification-commands judges distinct command lines, not sessions; stale-verification reads its verdicts. */
+const INPUT_TO_STALE_VERIFICATION = inputTo("stale-verification");
+const PROPOSAL_QUEUE = "judges the open proposals, not the sessions: its counts follow proposal review";
+const POOLED_CLUSTERS = "pools a repository's sessions: a node's clusters are not its own session's, so no per-session figure";
 
 /** The reasons a built-in analyzer may be left out of the fingerprint. */
 export const EXCLUSION_REASONS: readonly string[] = [
 	NOT_YET_DECIDED,
 	SECRET_SCANNER,
 	REGRESSION_ATTRIBUTION,
+	REGRESSION_PREVENTION,
+	INPUT_TO_STALE_VERIFICATION,
 	MODEL_NAMED_CLASSES,
+	INPUT_TO_PROMPT_FORM,
+	INPUT_TO_FRUSTRATION_LEXICON,
+	INPUT_TO_TURN_FRUSTRATION,
+	PROPOSAL_QUEUE,
+	POOLED_CLUSTERS,
+	SELF_CALIBRATED,
 ];
 
 /**
@@ -69,6 +89,8 @@ export const EXCLUSION_REASONS: readonly string[] = [
  * contributor in the same pull request.
  */
 export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
+	"tool-batching": NOT_YET_DECIDED,
+	// It reads only rule-shaped proposals still open, so accepting or rejecting proposals changes its counts.
 	"request-classes": MODEL_NAMED_CLASSES,
 	"secret-leak": SECRET_SCANNER,
 	"gitleaks": SECRET_SCANNER,

@@ -318,10 +318,14 @@ function isCreateTool(name: string, config: PrOpenedConfig): boolean {
 	});
 }
 
-/** The result text of a call, read only when the row carried exactly one result. */
-function singleResultText(messages: readonly MessageRow[], inv: ToolInvocation): string | null {
+/**
+ * The result text of a call, read only when the row carried exactly one result.
+ * The rows arrive as a map because every invocation reads one and a list scan
+ * per invocation makes the whole detection quadratic in the session's length.
+ */
+function singleResultText(byId: ReadonlyMap<string, MessageRow>, inv: ToolInvocation): string | null {
 	if (!inv.outcome) return null;
-	const row = messages.find((m) => m.id === inv.outcome!.messageId);
+	const row = byId.get(inv.outcome.messageId);
 	if (!row?.tool_results) return null;
 	let results: unknown;
 	try {
@@ -364,11 +368,35 @@ function toolTitle(inv: ToolInvocation, config: PrOpenedConfig): string | null {
  *
  * A pull request appears once. A session that retried a creation call and got
  * the same URL back holds one pull request, not two, and one node for it.
+ *
+ * The result is computed once per message array and config, because `plan()`
+ * reads it to make a unit per pull request and `analyze()` reads it again for
+ * each of those units. A session that opened k pull requests paid for k+1
+ * whole-transcript scans. The framework caches a session's messages, so every
+ * caller in one run holds the same array; a different array is new input.
  */
 export function findOpenedPullRequests(
 	messages: readonly MessageRow[],
 	config: PrOpenedConfig,
 ): OpenedPullRequestWithEvidence[] {
+	const configJson = JSON.stringify(config);
+	const cached = detected.get(messages);
+	if (cached?.configJson === configJson) return cached.found;
+	const found = findOpenedPullRequestsUncached(messages, config);
+	detected.set(messages, { configJson, found });
+	return found;
+}
+
+/** What {@link findOpenedPullRequests} computed for one message array, keyed by the array itself. */
+const detected = new WeakMap<readonly MessageRow[], { configJson: string; found: OpenedPullRequestWithEvidence[] }>();
+
+function findOpenedPullRequestsUncached(
+	messages: readonly MessageRow[],
+	config: PrOpenedConfig,
+): OpenedPullRequestWithEvidence[] {
+	// Every invocation reads its own result row; index the rows once.
+	const byId = new Map<string, MessageRow>();
+	for (const m of messages) if (!byId.has(m.id)) byId.set(m.id, m);
 	const stream = buildToolStream([...messages]);
 	const shellNames = new Set(config.shellToolNames.map((n) => n.toLowerCase()));
 	const found: OpenedPullRequestWithEvidence[] = [];
@@ -377,7 +405,7 @@ export function findOpenedPullRequests(
 	for (const inv of stream.invocations) {
 		const outcome = inv.outcome;
 		if (!outcome || outcome.isError) continue;
-		const resultText = singleResultText(messages, inv);
+		const resultText = singleResultText(byId, inv);
 		if (resultText === null) continue;
 		const capped = resultText.length > config.maxResultChars ? resultText.slice(0, config.maxResultChars) : resultText;
 

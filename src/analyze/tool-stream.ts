@@ -56,6 +56,13 @@ export interface ToolInvocation {
 	args: Record<string, unknown>;
 	/** The assistant message that issued the call. */
 	messageId: string;
+	/**
+	 * The step that issued the call: the provider's response id when the host
+	 * recorded one, otherwise the issuing message's id. Claude Code splits one
+	 * response over several rows, so calls the model made together can sit on
+	 * different messages and still share a step.
+	 */
+	stepId: string;
 	/** Position in the session's tool-call stream, from 0. */
 	ordinal: number;
 	/** The paired result, or null when none was ever recorded (an abandoned call). */
@@ -146,6 +153,7 @@ export function buildToolStream(messages: MessageRow[]): ToolStream {
 				name: tc.name,
 				args: tc.arguments,
 				messageId: m.id,
+				stepId: m.provider_message_id ?? m.id,
 				ordinal: invocations.length,
 				outcome: null,
 				costUsd: typeof m.cost_usd === "number" && m.cost_usd > 0 ? m.cost_usd : null,
@@ -184,6 +192,33 @@ export function buildToolStream(messages: MessageRow[]): ToolStream {
 		turnFailures,
 		coverage: { assistantTurnCount, toolCallCount: invocations.length, stopReasonRecorded },
 	};
+}
+
+/** The tool calls one step issued, in stream order. */
+export interface ToolStep {
+	stepId: string;
+	invocations: ToolInvocation[];
+}
+
+/**
+ * The action stream grouped by the step that issued each call, in the order
+ * each step first appears.
+ *
+ * The calls of one step are the calls the model asked for in one response, so
+ * the size of a step is how many tool calls the model batched together. A
+ * step that issued no call does not appear.
+ */
+export function toolSteps(invocations: readonly ToolInvocation[]): ToolStep[] {
+	const byId = new Map<string, ToolStep>();
+	for (const inv of invocations) {
+		let step = byId.get(inv.stepId);
+		if (!step) {
+			step = { stepId: inv.stepId, invocations: [] };
+			byId.set(inv.stepId, step);
+		}
+		step.invocations.push(inv);
+	}
+	return [...byId.values()];
 }
 
 /**

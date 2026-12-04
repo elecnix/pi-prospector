@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import {
 	isPricedTurn,
 	parseCarryBilling,
-	priceCarry,
+	priceCarryFromPrefix,
 	turnImpliedRate,
 	type CarryTurnBilling,
 } from "../../src/analyze/analyzers/context-economy/index.js";
@@ -57,54 +57,68 @@ describe("context-economy turnImpliedRate", () => {
 	});
 });
 
-describe("context-economy priceCarry", () => {
+/** The summed implied rate and priced/unpriced counts of a window, as `plan` builds them from its prefix arrays. */
+function prefix(turns: CarryTurnBilling[]): { rateSum: number; pricedTurns: number; unpricedTurns: number } {
+	let rateSum = 0;
+	let pricedTurns = 0;
+	let unpricedTurns = 0;
+	for (const t of turns) {
+		const rate = turnImpliedRate(t);
+		if (rate === null) unpricedTurns++;
+		else {
+			rateSum += rate;
+			pricedTurns++;
+		}
+	}
+	return { rateSum, pricedTurns, unpricedTurns };
+}
+
+describe("context-economy priceCarryFromPrefix", () => {
 	it("sums the result's own share of each carry turn's cacheRead dollars (hand-computed)", () => {
-		const usd = priceCarry(10_000, [
+		const p = prefix([
 			turn(100, 1_000_000, 0, { input: 0, output: 0, cacheRead: 3, cacheWrite: 0 }),
 			turn(100, 2_000_000, 0, { input: 0, output: 0, cacheRead: 4, cacheWrite: 0 }),
 		]);
-		// 10_000 × (3/1_000_000) + 10_000 × (4/2_000_000) = 0.03 + 0.02
-		assert.equal(usd.carryUsd, 0.05);
-		assert.equal(usd.pricedTurns, 2);
-		assert.equal(usd.unpricedTurns, 0);
+		// 10_000 × ((3/1_000_000) + (4/2_000_000)) = 0.03 + 0.02
+		assert.equal(priceCarryFromPrefix(10_000, p.rateSum, p.pricedTurns), 0.05);
+		assert.equal(p.pricedTurns, 2);
+		assert.equal(p.unpricedTurns, 0);
 	});
 
 	it("excludes and counts turns lacking a per-bucket breakdown instead of zero-pricing them", () => {
-		const usd = priceCarry(10_000, [
+		const p = prefix([
 			turn(100, 1_000_000, 0, { input: 0, output: 0, cacheRead: 3, cacheWrite: 0 }),
 			turn(100, 900_000, 0, null),
 		]);
 		// Only the first turn contributes: 10_000 × 0.000003 = 0.03.
-		assert.equal(usd.carryUsd, 0.03);
-		assert.equal(usd.pricedTurns, 1);
-		assert.equal(usd.unpricedTurns, 1);
+		assert.equal(priceCarryFromPrefix(10_000, p.rateSum, p.pricedTurns), 0.03);
+		assert.equal(p.pricedTurns, 1);
+		assert.equal(p.unpricedTurns, 1);
 	});
 
 	it("null when no turn in the window could be priced", () => {
-		const usd = priceCarry(10_000, [turn(100, 1_000_000, 0, null)]);
-		assert.equal(usd.carryUsd, null);
-		assert.equal(usd.pricedTurns, 0);
-		assert.equal(usd.unpricedTurns, 1);
+		const p = prefix([turn(100, 1_000_000, 0, null)]);
+		assert.equal(priceCarryFromPrefix(10_000, p.rateSum, p.pricedTurns), null);
+		assert.equal(p.pricedTurns, 0);
+		assert.equal(p.unpricedTurns, 1);
 	});
 
 	it("an empty window prices to null with nothing counted", () => {
-		assert.deepEqual(priceCarry(10_000, []), { carryUsd: null, pricedTurns: 0, unpricedTurns: 0 });
+		const p = prefix([]);
+		assert.equal(priceCarryFromPrefix(10_000, p.rateSum, p.pricedTurns), null);
+		assert.equal(p.pricedTurns + p.unpricedTurns, 0);
 	});
 
 	it("a rebuild turn inside the window is priced at blended rate, not skipped", () => {
-		const usd = priceCarry(5_000, [
-			turn(400, 0, 600, { input: 0.002, output: 0, cacheRead: 0, cacheWrite: 0.003 }),
-		]);
+		const p = prefix([turn(400, 0, 600, { input: 0.002, output: 0, cacheRead: 0, cacheWrite: 0.003 })]);
 		// 5_000 × ((0.002 + 0.003) / 1_000) = 5_000 × 0.000005 = 0.025
-		assert.equal(usd.carryUsd, 0.025);
-		assert.equal(usd.pricedTurns, 1);
+		assert.equal(priceCarryFromPrefix(5_000, p.rateSum, p.pricedTurns), 0.025);
+		assert.equal(p.pricedTurns, 1);
 	});
 
 	it("rounds to six decimals like the tool-inventory-tax estimate", () => {
-		const usd = priceCarry(1, [
-			turn(3, 1, 0, { input: 0, output: 0, cacheRead: 1 / 3, cacheWrite: 0 }),
-		]);
-		assert.equal(usd.carryUsd, Math.round((1 / 3) * 1e6) / 1e6);
+		const p = prefix([turn(3, 1, 0, { input: 0, output: 0, cacheRead: 1 / 3, cacheWrite: 0 })]);
+		assert.equal(priceCarryFromPrefix(1, p.rateSum, p.pricedTurns), Math.round((1 / 3) * 1e6) / 1e6);
 	});
 });
 
