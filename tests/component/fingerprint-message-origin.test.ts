@@ -10,7 +10,9 @@ import { countsOf, fingerprintOf, ids, sectionOf, seedNode, seedRun, seedSession
  */
 
 let t: TempDb;
-const origin = (n: number, o: string, rule: string, decided = true) => ({ user_message_id: `msg-hunter2-${n}`, pair_index: n, origin: o, rule, decided, suspicions: [] });
+// Each call is a message of its own: a message has one current node.
+let m = 0;
+const origin = (o: string, rule: string, decided = true) => ({ user_message_id: `msg-hunter2-${++m}`, pair_index: m, origin: o, rule, decided, suspicions: [] });
 
 describe("message-origin fingerprint", () => {
 	before(async () => {
@@ -18,17 +20,17 @@ describe("message-origin fingerprint", () => {
 		for (const id of ids("s", 6)) {
 			await seedSession(t.db, id);
 			await seedRun(t.db, id, "message-origin", "1.4");
-			await seedNode(t.db, id, "message-origin", origin(1, "typed", "no-machine-sign"), "1.4");
-			await seedNode(t.db, id, "message-origin", origin(2, "typed", "no-machine-sign"), "1.4");
-			await seedNode(t.db, id, "message-origin", origin(3, "pasted", "shell-capture"), "1.4");
-			await seedNode(t.db, id, "message-origin", origin(4, "agent", "decision-model"), "1.4");
-			await seedNode(t.db, id, "message-origin", origin(5, "typed", "undecided", false), "1.4");
+			await seedNode(t.db, id, "message-origin", origin("typed", "no-machine-sign"), "1.4");
+			await seedNode(t.db, id, "message-origin", origin("typed", "no-machine-sign"), "1.4");
+			await seedNode(t.db, id, "message-origin", origin("pasted", "shell-capture"), "1.4");
+			await seedNode(t.db, id, "message-origin", origin("agent", "decision-model"), "1.4");
+			await seedNode(t.db, id, "message-origin", origin("typed", "undecided", false), "1.4");
 		}
 		await seedSession(t.db, "never-ran");
 		// An older run's labels mean something else: the version floor leaves it out.
 		await seedSession(t.db, "old-version");
 		await seedRun(t.db, "old-version", "message-origin", "1.3");
-		await seedNode(t.db, "old-version", "message-origin", origin(9, "typed", "no-machine-sign"), "1.3");
+		await seedNode(t.db, "old-version", "message-origin", origin("typed", "no-machine-sign"), "1.3");
 	});
 	after(() => t.close());
 
