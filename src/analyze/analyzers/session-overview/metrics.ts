@@ -51,7 +51,7 @@ export const metrics: MetricDefinition[] = [
 			},
 			{
 				version: "1.14",
-				effect: "Nothing changes while recallPriorOccurrences is off, its default. With it on, the reduce step also reads raw text from earlier sessions that resembles this session's friction turns, so a recurring problem can be named as one. The recalled messages join the source set, so turning it on makes the overviews that have matches missing.",
+				effect: "Nothing changes while recallPriorOccurrences is off, its default. With it on, the reduce step also reads raw text from earlier sessions in the same working directory that resembles this session's friction turns, so a recurring problem can be named as one. The recalled messages join the source set, so turning it on makes the overviews that have matches missing.",
 				repair: "prospect analyze --all --analyzer session-overview after turning recallPriorOccurrences on; it costs model calls",
 			},
 		],

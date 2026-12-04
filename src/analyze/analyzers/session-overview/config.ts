@@ -33,7 +33,7 @@ export const SessionOverviewConfig = Type.Object({
 	 */
 	maxCognitionEntries: Type.Number(),
 	/**
-	 * Recall raw text from EARLIER sessions that resembles this session's friction
+	 * Recall raw text from EARLIER sessions in the same `cwd` that resembles this session's friction
 	 * turns and hand it to the reduce step (see recall.ts). Off by default: it adds
 	 * sources to the unit, so enabling it re-identifies overviews that have matches.
 	 */
@@ -61,10 +61,16 @@ export interface CrossSessionContrastConfig {
 }
 
 /** The recall knobs, as consumed by the selection helper. */
-export type RecallConfig = Pick<
-	SessionOverviewConfig,
-	"recallPriorOccurrences" | "recallMaxQueries" | "recallCandidates" | "recallTopK" | "recallWindowChars" | "recallOverlapChars" | "recallMaxMessageChars"
->;
+export const RecallConfig = Type.Pick(SessionOverviewConfig, [
+	"recallPriorOccurrences",
+	"recallMaxQueries",
+	"recallCandidates",
+	"recallTopK",
+	"recallWindowChars",
+	"recallOverlapChars",
+	"recallMaxMessageChars",
+]);
+export type RecallConfig = Static<typeof RecallConfig>;
 
 export const DEFAULT_SESSION_OVERVIEW_CONFIG: SessionOverviewConfig = {
 	mapTier: "cheap",

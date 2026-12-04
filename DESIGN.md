@@ -1264,8 +1264,10 @@ definitions.
 
   **Prior-occurrence recall** (`recallPriorOccurrences`, off by default) is the raw
   counterpart: instead of a distilled sibling digest, the synthesiser is shown raw
-  windows of *earlier* sessions that resemble this session's friction turns
-  (`session-overview/recall.ts`, after arXiv:2610.30755). Same identity discipline —
+  windows of *earlier* sessions in the same `cwd` that resemble this session's
+  friction turns (`session-overview/recall.ts`, after arXiv:2610.30755). Recall
+  never crosses projects, and a message any secret rule set matches is never
+  recalled; a session with no `cwd` recalls nothing. Same identity discipline —
   derived from raw messages, never analysis nodes; each window folds into the source
   set as a `message` ref carrying a hash of the window text; a `recalls` edge
   (node → message) records provenance. "Earlier" is by timestamp against the target

@@ -13,16 +13,16 @@ import type { LLMRequest } from "../../src/analyze/types.js";
 const ON = { ...DEFAULT_SESSION_OVERVIEW_CONFIG, recallPriorOccurrences: true };
 const T = (n: number): string => new Date(Date.UTC(2026, 0, n)).toISOString();
 
-async function seedEarlier(db: AsyncDatabase, id: string, day: number, text: string): Promise<void> {
-	await insertSession(db, id, `/tmp/${id}.jsonl`, "/repo/app");
+async function seedEarlier(db: AsyncDatabase, id: string, day: number, text: string, cwd = "/repo/app"): Promise<void> {
+	await insertSession(db, id, `/tmp/${id}.jsonl`, cwd);
 	await insertMessages(db, id, [
 		{ id: `${id}-u`, role: "user", text, timestamp: T(day) },
 		{ id: `${id}-a`, role: "assistant", text: "understood", timestamp: T(day) },
 	]);
 }
 
-async function seedTarget(db: AsyncDatabase, id: string, day: number): Promise<void> {
-	await insertSession(db, id, `/tmp/${id}.jsonl`, "/repo/app");
+async function seedTarget(db: AsyncDatabase, id: string, day: number, cwd = "/repo/app"): Promise<void> {
+	await insertSession(db, id, `/tmp/${id}.jsonl`, cwd);
 	await insertMessages(db, id, [
 		{ id: `${id}-m0`, role: "user", text: "fix the login bug", timestamp: T(day) },
 		{ id: `${id}-m1`, role: "assistant", text: "reading auth", toolCalls: [{ name: "read" }], timestamp: T(day) },
@@ -88,6 +88,42 @@ describe("selectPriorOccurrences", () => {
 			];
 			const r = await selectPriorOccurrences(db, "target", two, ON);
 			assert.deepEqual(r.windows.map((w) => w.messageId), ["old-u"]);
+		} finally {
+			await close();
+		}
+	});
+
+	it("recalls only sessions that ran in the same working directory", async () => {
+		const { db, close } = await tempDb();
+		try {
+			// Another project's sessions may be private to it: its text must not reach
+			// this project's overview, its prompt, or the proposals drawn from it.
+			await seedEarlier(db, "same-repo", 2, "use the authentication module for login");
+			await seedEarlier(db, "other-repo", 3, "use the authentication module for login", "/repo/private-client");
+			await seedTarget(db, "target", 10);
+			const r = await selectPriorOccurrences(db, "target", QUERY, ON);
+			assert.deepEqual(r.windows.map((w) => w.sessionId), ["same-repo"]);
+
+			// A session with no working directory has no project to recall from.
+			await seedTarget(db, "nowhere", 11, "");
+			const none = await selectPriorOccurrences(db, "nowhere", QUERY, ON);
+			assert.equal(none.windows.length, 0);
+			assert.match(none.unavailable ?? "", /no working directory/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("never recalls a message that a secret-leak rule matches", async () => {
+		const { db, close } = await tempDb();
+		try {
+			// Synthetic credentials in the shapes the secret-leak rules know.
+			await seedEarlier(db, "aws", 2, "use the authentication module with key AKIAIOSFODNN7EXAMPLE");
+			await seedEarlier(db, "gh", 3, `use the authentication module, token ghp_${"a".repeat(36)}`);
+			await seedEarlier(db, "clean", 4, "use the authentication module for login");
+			await seedTarget(db, "target", 10);
+			const r = await selectPriorOccurrences(db, "target", QUERY, ON);
+			assert.deepEqual(r.windows.map((w) => w.sessionId), ["clean"]);
 		} finally {
 			await close();
 		}

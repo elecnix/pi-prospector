@@ -49,8 +49,20 @@
  *   paper's default. A message longer than `recallMaxMessageChars` is shown as
  *   its best window instead — the paper's own fallback when evidence is over
  *   budget (Appendix C.4), where disabling expansion cost nothing measurable.
- * - Retrieval is over all earlier sessions; the paper's index is one
- *   conversation's history.
+ * - Retrieval is over the earlier sessions that ran in the same working
+ *   directory; the paper's index is one conversation's history.
+ *
+ * Private data
+ * ────────────
+ * Recalled text goes into the reduce prompt, so it reaches the model provider,
+ * and the overview and its proposals may quote it. Two rules bound what it can be:
+ * - Only sessions with the target's `cwd` are eligible, the same grouping key
+ *   cross-session.ts uses. Another project's sessions can be private to it, and
+ *   their text must never surface in this project's overview. A session with no
+ *   `cwd` recalls nothing and says why.
+ * - A candidate message that any secret rule set matches (secret-leak, gitleaks,
+ *   nosey-parker) is dropped whole, before windowing. This lowers the risk and
+ *   does not remove it: a credential none of the rules knows still passes.
  *
  * Content-addressing
  * ──────────────────
@@ -67,6 +79,19 @@ import { type AsyncDatabase } from "../../../db/async-db.js";
 import { SourceRef } from "../../types.js";
 import { shortHash } from "../../input-hash.js";
 import type { RecallConfig } from "./config.js";
+import { getSessionCwd } from "./cross-session.js";
+import { matchedRuleIdsFor } from "../secret-scanner.js";
+import { SECRET_LEAK_RULES } from "../secret-leak/detectors.js";
+import { GITLEAKS_RULES } from "../gitleaks/rules.js";
+import { NOSEY_PARKER_RULES } from "../nosey-parker/rules.js";
+
+/** Every rule set the secret scanners run; a recalled message must match none of them. */
+const SECRET_RULE_SETS = [SECRET_LEAK_RULES, GITLEAKS_RULES, NOSEY_PARKER_RULES] as const;
+
+/** True when any secret scanner's rules match `text`. */
+export function carriesSecret(text: string): boolean {
+	return SECRET_RULE_SETS.some((rules) => matchedRuleIdsFor(rules, text).length > 0);
+}
 
 export const RecalledWindow = Type.Object({
 	messageId: Type.String(),
@@ -140,14 +165,15 @@ export function overlapScore(window: string, terms: readonly string[]): number {
 	return hit / terms.length;
 }
 
-interface CandidateRow {
-	id: string;
-	session_id: string;
-	role: string;
-	timestamp: string;
-	content_text: string;
-	rank: number;
-}
+const CandidateRow = Type.Object({
+	id: Type.String(),
+	session_id: Type.String(),
+	role: Type.String(),
+	timestamp: Type.String(),
+	content_text: Type.String(),
+	rank: Type.Number(),
+});
+type CandidateRow = Static<typeof CandidateRow>;
 
 /** When the session began: its earliest timestamped message, or null if none carries one. */
 async function sessionStart(db: AsyncDatabase, sessionId: string): Promise<string | null> {
@@ -161,7 +187,8 @@ async function sessionStart(db: AsyncDatabase, sessionId: string): Promise<strin
  * Raw windows from earlier sessions that resemble the given friction turns.
  *
  * For each query: bm25 over `messages_fts` takes the top `recallCandidates`
- * messages from OTHER sessions that began before this one; each candidate's best
+ * messages from OTHER sessions in the same `cwd` that began before this one.
+ * A candidate any secret rule matches is dropped; each remaining candidate's best
  * window (most query terms) is scored by term overlap. The best `recallTopK`
  * windows across all queries are returned in chronological order.
  */
@@ -178,11 +205,18 @@ export async function selectPriorOccurrences(
 		// sync change this session's identity. Say so instead of returning a quiet empty.
 		return { ...NONE, unavailable: "session has no timestamped messages, so 'earlier sessions' is undefined" };
 	}
+	const cwd = await getSessionCwd(db, sessionId);
+	if (cwd === "") {
+		// Recall stays inside one project. Without a working directory there is no
+		// project, and recalling from every project could surface another's private text.
+		return { ...NONE, unavailable: "session has no working directory, so there is no project to recall from" };
+	}
 
 	const stmt = db.prepare(
 		"SELECT m.id, m.session_id, m.role, m.timestamp, m.content_text, bm25(messages_fts) AS rank " +
 			"FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid " +
-			"WHERE messages_fts MATCH ? AND m.session_id <> ? AND m.role IN ('user', 'assistant') " +
+			"JOIN sessions s ON s.id = m.session_id " +
+			"WHERE messages_fts MATCH ? AND m.session_id <> ? AND s.cwd = ? AND m.role IN ('user', 'assistant') " +
 			"AND m.timestamp IS NOT NULL AND m.timestamp < ? AND m.content_text IS NOT NULL " +
 			"ORDER BY rank ASC, m.id ASC LIMIT ?",
 	);
@@ -192,8 +226,9 @@ export async function selectPriorOccurrences(
 		const terms = queryTerms(q.text);
 		const expr = matchExpression(terms);
 		if (expr === null) continue;
-		const rows = (await stmt.all(expr, sessionId, start, config.recallCandidates)) as CandidateRow[];
+		const rows = (await stmt.all(expr, sessionId, cwd, start, config.recallCandidates)) as CandidateRow[];
 		for (const row of rows) {
+			if (carriesSecret(row.content_text)) continue;
 			let top: { text: string; overlap: number } | null = null;
 			for (const w of windowText(row.content_text, config.recallWindowChars, config.recallOverlapChars)) {
 				const overlap = overlapScore(w, terms);
