@@ -7,9 +7,37 @@
 
 // ─── Config ───
 
+/**
+ * One place sessions come from, and the machine that wrote them.
+ *
+ * `source` names the adapter that reads the root (`pi`, `claude`, `codex`, …).
+ * `host` is the machine name recorded on every session found under `root`, so a
+ * mirrored tree from another computer stays distinguishable from the local one.
+ * A leading `~` in `root` is expanded.
+ */
+export interface RootConfig {
+	source: string;
+	host: string;
+	root: string;
+}
+
 export interface ProspectorConfig {
 	model?: string; // provider/model format, e.g. "anthropic/claude-sonnet-4-5"
 	dbPath?: string; // defaults to ~/.pi/agent/prospector.db
+	/**
+	 * Where sessions come from, when more than one machine writes them. Absent,
+	 * each adapter reads its own default directory and the local hostname is
+	 * recorded. Present, it replaces those defaults entirely: every root here is
+	 * read, and each session keeps the host of the root it came from.
+	 */
+	roots?: RootConfig[];
+	/**
+	 * A command run before every sync, so a machine whose sessions live in a git archive
+	 * refreshes that archive first and a sync sees what was pushed from elsewhere. A
+	 * failing hook is reported in the sync summary and never stops the sync: stale
+	 * sessions on disk still beat no index at all.
+	 */
+	syncHook?: { command: string; timeoutMs?: number };
 	/** Model tiers used by analyzers (cheap/mid/expensive → provider/model). */
 	modelTiers?: {
 		cheap: string;
@@ -262,7 +290,25 @@ export interface ForkInfo {
 	branchLine: number; // line number where the fork diverges
 }
 
+/** What one source did in a sync run. */
+export interface SourceSyncSummary {
+	/** Files examined: read or attempted, not skipped as unchanged. A file that fails its read counts here and in `errors`. */
+	visited: number;
+	sessionsAdded: number;
+	messagesAdded: number;
+	/** Existing session rows whose fields changed, not counting the cursor and counts. */
+	sessionFieldsChanged: number;
+	extrasAdded: number;
+	eventsAdded: number;
+	/** Rebuilt transcripts that were not read as originals. */
+	rebuiltSkipped: number;
+	/** Errors by class. */
+	errors: Record<string, number>;
+}
+
 export interface SyncResult {
+	/** Per source tag. */
+	bySource: Record<string, SourceSyncSummary>;
 	sessionsProcessed: number;
 	sessionsSkipped: number;
 	messagesInserted: number;
@@ -272,6 +318,8 @@ export interface SyncResult {
 	/** Child-run artifacts already current — re-read only when their mtime moves. */
 	subagentRunsSkipped: number;
 	errors: string[];
+	/** What the configured pre-sync hook did, when one ran. */
+	hook?: { command: string; ok: boolean; error?: string };
 }
 
 // ─── Proposals ───

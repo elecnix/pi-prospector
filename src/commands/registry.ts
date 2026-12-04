@@ -26,6 +26,13 @@ export interface ProspectCommand {
 	description: string;
 	/** The `--prospect <flag>` alias, for the commands reachable from the CLI flag. */
 	flag?: string;
+	/**
+	 * The command only reads the index and promises to write nothing. The
+	 * standalone CLI then neither asks the usage-report question nor sends a
+	 * report around it, because either one writes: the answer and the send
+	 * record go to the telemetry state file, and the send migrates the index.
+	 */
+	readOnly?: boolean;
 	/** Run the command, loading its module on first use. */
 	run: ProspectHandler;
 }
@@ -39,6 +46,7 @@ function spec<M>(definition: {
 	name: string;
 	description: string;
 	flag?: string;
+	readOnly?: boolean;
 	load: () => Promise<M>;
 	handler: (module: M) => ProspectHandler;
 }): ProspectCommand {
@@ -47,6 +55,7 @@ function spec<M>(definition: {
 		name: definition.name,
 		description: definition.description,
 		flag: definition.flag,
+		readOnly: definition.readOnly,
 		run: async (args, ctx) => {
 			const handler = definition.handler(await load());
 			await handler(args, ctx);
@@ -60,7 +69,7 @@ export const COMMANDS: ProspectCommand[] = [
 		name: "prospect-sync",
 		flag: "sync",
 		description:
-			"Index session files into the prospector database (no LLM). Flags: --project NAME (scope to one project, skipping every other project on disk — the fresh-install escape hatch), --source pi|claude|codex|opencode|cline (restrict to one coding harness)",
+			"Index session files into the prospector database (no LLM). Flags: --project NAME (scope to one project, skipping every other project on disk — the fresh-install escape hatch), --source pi|claude|codex|opencode|cline (restrict to one coding harness), --verbose (log every file as it starts and finishes; files over 64 MB are always logged), --reread (read every file again, including ones already indexed, so sessions synced before an extras table existed gain their extras; messages already stored keep their rows)",
 		load: () => import("./sync.js"),
 		handler: (module) => module.prospectSync,
 	}),
@@ -104,7 +113,7 @@ export const COMMANDS: ProspectCommand[] = [
 		name: "prospect-analyze",
 		flag: "analyze",
 		description:
-			"Run analyzer framework over sessions (incremental). Flags: --revise major|minor|config|all (recompute stale nodes: major/minor analyzer bumps, config = your setup changed; default fills only missing work), --revise-where key=value (repeatable; revise only the stale nodes whose prior content matches, e.g. category=profanity to re-judge only the lexicon terms filed under profanity; needs --revise), --all (plain-fill every session, not just unanalysed ones — use after the frustration lexicon learns new words), --backfill-missing (run only the analyzers each analysed session is missing — closes coverage gaps after a new or previously-unselected analyzer ships, without re-running everything), --limit N, --recent N (most-recent N sessions, for pilots), --session ID, --source pi|claude|codex|opencode|cline (restrict to sessions from one coding harness), --analyzer ID (run one analyzer and its dependencies, even one outside the defaultAnalyzers/disabledAnalyzers set in prospector.json), --model provider/model (pin every tier to one model for this run; the model is part of node identity), --analyzer-path FILE|DIR (load a locally-authored custom analyzer; repeatable — the Pi agent dir ~/.pi/agent/prospector/analyzers and ./.prospector/analyzers are always scanned), --llm-concurrency N (max concurrent LLM calls, and the per-analyzer unit fan-out; default 10), --analyzer-concurrency N (session fan-out for deterministic-only runs, default 20)",
+			"Run analyzer framework over sessions (incremental). Flags: --revise major|minor|config|all (recompute stale nodes: major/minor analyzer bumps, config = your setup changed; default fills only missing work), --revise-where key=value (repeatable; revise only the stale nodes whose prior content matches — the latest node, or an earlier generation when it predates the current version — e.g. category=profanity to re-judge only the lexicon terms filed under profanity; needs --revise), --all (plain-fill every session, not just unanalysed ones — use after the frustration lexicon learns new words), --backfill-missing (run only the analyzers each analysed session is missing — closes coverage gaps after a new or previously-unselected analyzer ships, without re-running everything), --limit N, --recent N (most-recent N sessions, for pilots), --session ID, --source pi|claude|codex|opencode|cline (restrict to sessions from one coding harness), --analyzer ID (run one analyzer and its dependencies, even one outside the defaultAnalyzers/disabledAnalyzers set in prospector.json), --model provider/model (pin every tier to one model for this run; the model is part of node identity), --analyzer-path FILE|DIR (load a locally-authored custom analyzer; repeatable — the Pi agent dir ~/.pi/agent/prospector/analyzers and ./.prospector/analyzers are always scanned), --llm-concurrency N (max concurrent LLM calls, and the per-analyzer unit fan-out; default 10), --analyzer-concurrency N (session fan-out for deterministic-only runs, default 20)",
 		load: () => import("./analyze.js"),
 		handler: (module) => module.prospectAnalyze,
 	}),
@@ -218,6 +227,14 @@ export const COMMANDS: ProspectCommand[] = [
 		handler: (module) => module.prospectGc,
 	}),
 	spec({
+		name: "prospect-export-session",
+		flag: "export-session",
+		description:
+			"Rebuild a Claude Code transcript from the index, for a session whose file Claude Code deleted. --session <id> or --all-missing (every Claude Code session whose file is gone), --out DIR (default: <claude sessions dir>-restored). Best effort: messages come from their stored columns and extras, other records from the session events, every rebuilt record is marked restoredFrom, and a .restore.json lists what could not be restored. Never overwrites a file.",
+		load: () => import("./export-session.js"),
+		handler: (module) => module.prospectExportSession,
+	}),
+	spec({
 		name: "prospect-retract",
 		flag: "retract",
 		description:
@@ -259,6 +276,14 @@ export const COMMANDS: ProspectCommand[] = [
 			"Anonymous usage reports (opt-in): once a day, per-analyzer counts of runs, sessions, proposals by severity, and your accept/reject decisions. Never conversation text, paths, or session ids. Subcommands: status (default), on, off, show (print the next report without sending it), reset-id. DO_NOT_TRACK=1 or PROSPECTOR_TELEMETRY_DISABLED=1 turns it off; PROSPECTOR_TELEMETRY_DEBUG=1 prints each report instead of sending it.",
 		load: () => import("./telemetry.js"),
 		handler: (module) => module.prospectTelemetry,
+	}),
+	spec({
+		name: "prospect-fingerprint",
+		description:
+			"Print a shareable fingerprint of your sessions as JSON: counts, durations, and distributions, with no session text, paths, titles, project names, or ids. Objective figures (counted or timed) are kept apart from inferred ones (judged by a model). Any figure that rests on fewer than 5 sessions is merged into a neighbour or withheld. Flags: --source pi|claude|codex|opencode|cline (comma-separated or repeated; default all), --from YYYY-MM-DD and --to YYYY-MM-DD (session start days, both inclusive; default all), --as-of YYYY-MM-DD|ISO|7d (read the sessions and the graph as of then; default now), --format json|csv (default json), --out FILE (default stdout). Reads only; never runs analysis. `compare A.json B.json [--labels a,b] [--format text|markdown] [--out FILE]` prints two fingerprint files side by side, with totals as rates per session and counts as shares, so corpora of different sizes compare.",
+		readOnly: true,
+		load: () => import("./fingerprint.js"),
+		handler: (module) => module.prospectFingerprint,
 	}),
 	spec({
 		name: "prospect-models",

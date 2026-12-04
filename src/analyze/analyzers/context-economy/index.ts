@@ -52,6 +52,7 @@ import { computeConfigHash } from "../../input-hash.js";
 import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { Type, type Static } from "typebox";
 import type { CostInfo } from "../../../types.js";
+import { contextEconomyFingerprint } from "./fingerprint.js";
 
 // ── emitted-node schema ──
 
@@ -342,13 +343,6 @@ export interface CarryTurnBilling {
 	cost: Pick<CostInfo, "input" | "output" | "cacheRead" | "cacheWrite"> | null;
 }
 
-export interface CarryPricing {
-	/** Dollars billed for re-reading this result across its priced turns, or null when no turn could be priced. */
-	carryUsd: number | null;
-	pricedTurns: number;
-	unpricedTurns: number;
-}
-
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 /**
@@ -416,24 +410,15 @@ export function turnImpliedRate(t: CarryTurnBilling): number | null {
  * tool-inventory-tax pricing method; it attributes to each result only its
  * own share of a turn's dollars rather than the whole bill.
  *
- * A turn without a per-bucket cost breakdown contributes nothing and is
- * counted as unpriced — never zero-priced. When nothing can be priced,
- * carryUsd is null.
+ * The window arrives as a summed rate and a count from prefix arrays, because
+ * walking every window is quadratic on a session that never compacts: factoring
+ * `Σ tokens × rate` as `tokens × Σ rate` is the same arithmetic to the six
+ * decimals carryUsd keeps. A turn without a per-bucket cost breakdown
+ * contributes to neither sum — never zero-priced. When nothing in the window
+ * can be priced, carryUsd is null.
  */
-export function priceCarry(resultTokens: number, turns: ReadonlyArray<CarryTurnBilling>): CarryPricing {
-	let total = 0;
-	let pricedTurns = 0;
-	let unpricedTurns = 0;
-	for (const t of turns) {
-		const rate = turnImpliedRate(t);
-		if (rate === null) {
-			unpricedTurns++;
-		} else {
-			total += resultTokens * rate;
-			pricedTurns++;
-		}
-	}
-	return { carryUsd: pricedTurns > 0 ? roundUsd(total) : null, pricedTurns, unpricedTurns };
+export function priceCarryFromPrefix(resultTokens: number, rateSum: number, pricedTurns: number): number | null {
+	return pricedTurns > 0 ? roundUsd(resultTokens * rateSum) : null;
 }
 
 /**
@@ -544,6 +529,7 @@ export const contextEconomyAnalyzer: Analyzer = {
 	def: CONTEXT_ECONOMY_DEF,
 	version: CONTEXT_ECONOMY_VERSION,
 	prompts: {},
+	fingerprint: [contextEconomyFingerprint],
 	defaultConfig: {
 		id: "",
 		analyzerId: CONTEXT_ECONOMY_DEF.id,
@@ -601,6 +587,21 @@ export const contextEconomyAnalyzer: Analyzer = {
 		// per turn (a turn can sit in several windows) for honest coverage counts.
 		const pricedOrdinals = new Set<number>();
 		const unpricedOrdinals = new Set<number>();
+		// Carry windows are priced from prefix sums, not by walking each window:
+		// a session that never compacts has one window per result, and walking
+		// them all is quadratic in the session's length. `rate[k]` is the summed
+		// implied rate of the priced turns before ordinal k, `priced[k]` their
+		// count; `cover` is a difference array marking the ordinals in some
+		// window, swept once after the main loop.
+		const ratePrefix = new Float64Array(n + 1);
+		const pricedPrefix = new Int32Array(n + 1);
+		for (let j = 0; j < n; j++) {
+			const b = billingByOrdinal.get(j);
+			const rate = b ? turnImpliedRate(b) : null;
+			ratePrefix[j + 1] = ratePrefix[j]! + (rate ?? 0);
+			pricedPrefix[j + 1] = pricedPrefix[j]! + (rate === null ? 0 : 1);
+		}
+		const cover = new Int32Array(n + 1);
 
 		const billed = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 		let turns = 0;
@@ -663,21 +664,30 @@ export const contextEconomyAnalyzer: Analyzer = {
 					const turnsAfter = billedPrefix[nextCompaction[i + 1]!]! - billedPrefix[i + 1]!;
 					const carry = tokens * turnsAfter;
 					carryByTool[tool] = (carryByTool[tool] ?? 0) + carry;
-				// Dollar carry (#78): this result's own tokens × each carry turn's implied rate.
+				// Dollar carry (#78): this result's own tokens × each carry turn's implied
+				// rate, over the window [i + 1, windowEnd) from the prefix sums above.
 				const windowEnd = nextCompaction[i + 1]!;
-				const windowTurns: CarryTurnBilling[] = [];
-				for (let j = i + 1; j < windowEnd; j++) {
-					const b = billingByOrdinal.get(j);
-					if (!b) continue;
-					windowTurns.push(b);
-					(isPricedTurn(b) ? pricedOrdinals : unpricedOrdinals).add(j);
+				const pricedTurns = pricedPrefix[windowEnd]! - pricedPrefix[i + 1]!;
+				const rateSum = ratePrefix[windowEnd]! - ratePrefix[i + 1]!;
+				carryUsdByOrdinal.set(i, priceCarryFromPrefix(tokens, rateSum, pricedTurns));
+				if (i + 1 < windowEnd) {
+					cover[i + 1]!++;
+					cover[windowEnd]!--;
 				}
-				carryUsdByOrdinal.set(i, priceCarry(tokens, windowTurns).carryUsd);
 					results.push({ tool, tokens, turnsAfter, carry, ordinal: i });
 				} catch {
 					/* ignore */
 				}
 			}
+		}
+
+		// Sweep the cover difference array once: every ordinal inside some result's
+		// carry window, classified by whether its turn could be priced.
+		for (let j = 0, depth = 0; j < n; j++) {
+			depth += cover[j]!;
+			if (depth <= 0) continue;
+			const b = billingByOrdinal.get(j);
+			if (b) (isPricedTurn(b) ? pricedOrdinals : unpricedOrdinals).add(j);
 		}
 
 		results.sort((a, b) => b.carry - a.carry);

@@ -7,8 +7,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { FIXTURES } from "./helpers.js";
+import { Check } from "typebox/value";
 import { main } from "../../src/cli.js";
 import { METRICS_PENDING } from "../../src/analyze/metrics/registry.js";
+import { fingerprintSchema } from "../../src/fingerprint/schema.js";
+import { collectContributors } from "../../src/fingerprint/registry.js";
+import { BUILTIN_ANALYZERS } from "../../src/analyze/defaults.js";
 import type { ModelRegistry } from "../../src/pi-stubs.js";
 
 /**
@@ -110,6 +114,42 @@ describe("prospect CLI", () => {
 		assert.equal((await capture(["metrics", "--analyzer"])).code, 1);
 	});
 
+	it("prints a fingerprint as JSON, writes one to a file, and fails on a bad flag", async () => {
+		await capture(["sync"]);
+		const printed = await capture(["fingerprint", "--as-of", "2030-01-01"]);
+		assert.equal(printed.code, 0);
+		const fingerprint = JSON.parse(printed.out);
+		assert.equal(fingerprint.kind, "corpus-fingerprint");
+		assert.equal(fingerprint.asOf, "2030-01-01");
+		assert.ok(fingerprint.sessions.count > 0);
+		assert.ok(Check(fingerprintSchema(collectContributors(BUILTIN_ANALYZERS)), fingerprint), "the printed JSON does not match the schema");
+
+		const file = path.join(tmpDir, "fingerprint.json");
+		const written = await capture(["fingerprint", "--out", file, "--source", "pi"]);
+		assert.equal(written.code, 0);
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf-8")).filter.sources[0], "pi");
+
+		const csv = await capture(["fingerprint", "--format", "csv"]);
+		assert.equal(csv.code, 0);
+		assert.match(csv.out, /^metric,value\nschemaVersion,2\n/);
+
+		const bad = await capture(["fingerprint", "--source", "vim"]);
+		assert.equal(bad.code, 1);
+		assert.equal((await capture(["fingerprint", "--format", "xml"])).code, 1);
+	});
+
+	it("prints a command's error and warning notices to stderr, once each", async () => {
+		const bad = await capture(["fingerprint", "--source", "bogus"]);
+		assert.equal(bad.code, 1);
+		assert.equal(bad.out, "");
+		assert.match(bad.err, /^prospect fingerprint: unknown source 'bogus'/);
+
+		// A command that also printed the notice to stdout does not print it twice.
+		const warned = await capture(["analyzers", "bogus"]);
+		const both = `${warned.out}\n${warned.err}`;
+		assert.equal(both.split("Unknown analyzers subcommand").length - 1, 1, both);
+	});
+
 	it("passes the remaining arguments to the command", async () => {
 		const { code, out } = await capture(["analyzers", "list"]);
 		assert.equal(code, 0);
@@ -135,6 +175,24 @@ describe("prospect CLI", () => {
 			console.log = log;
 		}
 		assert.deepEqual(calls, ["ask", "send"]);
+	});
+
+	it("neither asks nor sends the usage report around a command that only reads the index", async () => {
+		await capture(["sync"]);
+		const calls: string[] = [];
+		const log = console.log;
+		console.log = () => undefined;
+		try {
+			const code = await main(["fingerprint"], {
+				modelRegistry: noModels,
+				askConsent: async () => void calls.push("ask"),
+				sendReport: async () => void calls.push("send"),
+			});
+			assert.equal(code, 0);
+		} finally {
+			console.log = log;
+		}
+		assert.deepEqual(calls, []);
 	});
 
 	it("runs as an executable and exits when the command finishes", async () => {

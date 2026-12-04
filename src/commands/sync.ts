@@ -1,8 +1,9 @@
 import type { ExtensionCommandContext } from "../pi-stubs.js";
+import { getRoots } from "../config.js";
 import { openAsyncDatabase } from "../db/async-db.js";
 import type { AsyncDatabase } from "../db/async-db.js";
 import { migrate } from "../db/schema.js";
-import { runSync } from "../sync/index.js";
+import { runSync, type FileEvent } from "../sync/index.js";
 import type { SyncResult } from "../types.js";
 import { sortSourceAdapters } from "../sync/adapter.js";
 import type { SessionSourceAdapter } from "../sync/adapter.js";
@@ -10,10 +11,11 @@ import { parseHarnessSource } from "../harness.js";
 import { discoverSourceNames, loadCustomSources, resolveSourcePaths } from "../sync/source-loader.js";
 import { loadConfig, getDbPath } from "../config.js";
 import type { HarnessSource } from "../harness.js";
-import type { ProspectorConfig } from "../types.js";
+import type { ProspectorConfig, RootConfig } from "../types.js";
 import * as path from "node:path";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 
 /** Where the Pi coding agent hosts locally-authored custom sources. */
 const PI_AGENT_SOURCES_DIR = path.join(os.homedir(), ".pi", "agent", "prospector", "sources");
@@ -74,7 +76,10 @@ export async function buildSourceAdapters(config: ProspectorConfig = loadConfig(
 	const customs = await loadCustomSources({ names: customNames, paths, builtinIds: reservedTags });
 	for (const e of customs.errors) errors.push(e.file ? `${e.name} (${e.file}): ${e.message}` : e.message);
 
-	return { adapters: sortSourceAdapters([...enabledBuiltins, ...customs.loaded]), errors };
+	// A configured root list turns one built-in adapter into one instance per root, each
+	// carrying the machine it reads. Adapters that take no root in their constructor keep a
+	// single instance: expanding one would read the same tree twice under two names.
+	return { adapters: sortSourceAdapters([...expandRoots(enabledBuiltins, config), ...customs.loaded]), errors };
 }
 
 /**
@@ -95,8 +100,12 @@ function sourceNames(config: ProspectorConfig): { names: string[]; error?: strin
 }
 
 /** Sync the built-in adapters plus any custom sources config `sources` names, surfacing load errors in the result. */
-export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: HarnessSource }): Promise<SyncResult> {
-	const { adapters, errors } = await buildSourceAdapters();
+export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: HarnessSource; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
+	const config = loadConfig();
+	// A machine whose sessions arrive by git runs its refresh here, so a sync started from
+	// the UI sees what the other computer pushed without anyone remembering the script.
+	const hook = await runSyncHook(config);
+	const { adapters, errors } = await buildSourceAdapters(config);
 	// A source that reads local evidence (dedup against this very index)
 	// declares a writable `db` field and gets the sync's own handle. The field
 	// is optional: sources without it never see the database.
@@ -107,7 +116,25 @@ export async function runProspectSync(db: AsyncDatabase, opts?: { project?: stri
 	// A source that failed to load is a sync error like any other, but it
 	// produces no session rows, so surface it even when every adapter ran.
 	result.errors.push(...errors);
+	if (hook) {
+		result.hook = hook;
+		// The sync still reads what is on disk: a hook that failed leaves the archive as it
+		// was, and indexing yesterday's sessions beats indexing nothing.
+		if (!hook.ok && hook.error) result.errors.push(`sync hook failed: ${hook.error}`);
+	}
 	return result;
+}
+
+/** Files at least this large are logged as they start and finish, so a long or failing run names its file. */
+const LOG_FILE_BYTES = 64 * 1024 * 1024;
+
+function fileLogger(verbose: boolean | undefined): (event: FileEvent) => void {
+	return (e) => {
+		if (!verbose && e.size < LOG_FILE_BYTES) return;
+		// The last three path segments name the file without printing the whole local path.
+		const name = e.file.split(path.sep).slice(-3).join("/");
+		console.error(`  ${e.phase === "start" ? "reading" : "finished"} ${e.source} ${name} (${Math.round(e.size / 1e6)} MB)`);
+	};
 }
 
 export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext): Promise<void> {
@@ -121,6 +148,8 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 		const result = await runProspectSync(db, {
 			project: args.project,
 			source: args.source,
+			reread: args.reread,
+			onFile: fileLogger(args.verbose),
 		});
 		const lines = [
 			"⛏️ Prospect sync complete",
@@ -130,6 +159,15 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 			`  Forks resolved:     ${result.forksResolved}`,
 			`  Subagent runs:      ${result.subagentRunsProcessed} ingested, ${result.subagentRunsSkipped} unchanged`,
 		];
+		for (const [source, sum] of Object.entries(result.bySource).sort(([a], [b]) => a.localeCompare(b))) {
+			const errors = Object.entries(sum.errors).map(([cls, n]) => `${cls} ${n}`).join(", ");
+			lines.push(
+				`  ${source}: ${sum.visited} files visited, ${sum.sessionsAdded} sessions added, ${sum.messagesAdded} messages added, ${sum.sessionFieldsChanged} session rows changed, ${sum.extrasAdded} extras and ${sum.eventsAdded} events added, ${sum.rebuiltSkipped} rebuilt files skipped${errors ? `, errors: ${errors}` : ""}`,
+			);
+		}
+		if (result.hook) {
+			lines.push(`  Hook: ${result.hook.ok ? "ok" : "failed"} (${result.hook.command})`);
+		}
 		if (args.project || args.source) {
 			lines.push(`  Scope: ${[args.project && `project ${args.project}`, args.source && `source ${args.source}`].filter(Boolean).join(" + ")}`);
 		}
@@ -148,6 +186,8 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 interface SyncArgs {
 	project?: string;
 	source?: HarnessSource;
+	reread?: boolean;
+	verbose?: boolean;
 }
 
 function parseSyncArgs(raw: string): SyncArgs {
@@ -156,10 +196,70 @@ function parseSyncArgs(raw: string): SyncArgs {
 	for (let i = 0; i < parts.length; i++) {
 		const p = parts[i];
 		if (p === "--project" && parts[i + 1]) result.project = parts[++i]!;
+		else if (p === "--reread") result.reread = true;
+		else if (p === "--verbose") result.verbose = true;
 		else if (p === "--source" && parts[i + 1]) {
 			// Unknown values throw (parseHarnessSource), so a typo fails loudly.
 			result.source = parseHarnessSource(parts[++i]!);
 		}
 	}
 	return result;
+}
+
+/** The source tags whose adapter constructor takes the directory it reads as its first argument. */
+const ROOT_TAKING_SOURCES = new Set(["pi", "claude", "codex"]);
+
+/**
+ * One adapter instance per configured root, or the adapters unchanged when the config
+ * names no roots. An adapter is rebuilt through its own constructor, so a built-in that
+ * resolves its directory lazily keeps doing so; the host is attached to the instance,
+ * which is what the sync loop copies onto every session it inserts.
+ */
+function expandRoots(
+	adapters: SessionSourceAdapter[],
+	config: ProspectorConfig,
+): SessionSourceAdapter[] {
+	const roots = config.roots;
+	if (!Array.isArray(roots) || roots.length === 0) return adapters;
+	let configured: RootConfig[];
+	try {
+		configured = getRoots(config);
+	} catch {
+		// A malformed entry is reported by the caller's config checks; reading the defaults
+		// here would silently index this machine's sessions under a remote host name.
+		return adapters;
+	}
+	return adapters.flatMap((adapter) => {
+		if (!ROOT_TAKING_SOURCES.has(adapter.source)) return [adapter];
+		// The configured list replaces the defaults entirely: an adapter it does not name must not
+		// read its own default tree, because those sessions would land with no host at all.
+		const mine = configured.filter((r) => r.source === adapter.source);
+		if (mine.length === 0) return [];
+		const Ctor = adapter.constructor as new (dir?: string) => SessionSourceAdapter;
+		return mine.map((r) => Object.assign(new Ctor(r.root), { host: r.host }));
+	});
+}
+
+/**
+ * Run the configured pre-sync command, if there is one.
+ *
+ * The command goes through the shell, so a path with arguments works without quoting rules
+ * of its own. A leading `~` is expanded. The timeout keeps a hung git fetch from making the
+ * sync look frozen; nothing else here can stop it once it starts.
+ */
+export async function runSyncHook(
+	config: ProspectorConfig,
+): Promise<{ command: string; ok: boolean; error?: string } | undefined> {
+	const hook = config.syncHook;
+	if (!hook || typeof hook.command !== "string" || !hook.command.trim()) return undefined;
+	const command = hook.command.replace(/^~/, os.homedir());
+	const timeoutMs = typeof hook.timeoutMs === "number" && hook.timeoutMs > 0 ? hook.timeoutMs : 120_000;
+	const result = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+		execFile("/bin/sh", ["-c", command], { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, _stdout, stderr) => {
+			if (!err) return resolve({ ok: true });
+			const detail = (stderr || err.message).trim().split("\n").slice(-3).join(" | ");
+			resolve({ ok: false, error: detail.slice(0, 400) });
+		});
+	});
+	return { command, ...result };
 }

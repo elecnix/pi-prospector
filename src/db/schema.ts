@@ -1,6 +1,9 @@
-import { type AsyncDatabase } from "./async-db.js";
+import * as os from "node:os";
+import { BUSY_TIMEOUT_MS, type AsyncDatabase } from "./async-db.js";
 import { migrateDecisionsToAssertions } from "./assertions.js";
 import { NOT_REVISED_LIVE, NOT_MUTED_LIVE } from "./current-generation.js";
+import { isChildRunSessionPath, parentKindOf, parentSessionFromRunPath } from "../sync/pi-naming.js";
+import { repairCodexParents } from "../sync/sources/codex/parent-link.js";
 
 /**
  * Schema for pi-prospector.
@@ -25,9 +28,59 @@ import { NOT_REVISED_LIVE, NOT_MUTED_LIVE } from "./current-generation.js";
  *   analysis_edges                     — the typed relationship graph
  */
 export async function migrate(db: AsyncDatabase): Promise<void> {
-	await db.pragma("journal_mode = WAL");
-	await db.pragma("foreign_keys = ON");
+	await enableWal(db);
+	// Foreign keys are switched off for the migration's length. It rebuilds tables
+	// (`analysis_nodes`, `proposals`) by copying rows into a new table and dropping
+	// the old one, and `analysis_edges` may reference node ids that an earlier
+	// rebuild left behind; with the checks on, the DROP fails. SQLite documents this
+	// switch as a no-op inside a transaction, so it sits outside the one below.
+	await db.pragma("foreign_keys = OFF");
+	try {
+		await db.transaction(() => migrateSchema(db), { immediate: true })();
+	} finally {
+		await db.pragma("foreign_keys = ON");
+	}
+}
 
+/**
+ * Switch the database to WAL, waiting out a connection that is converting it at
+ * the same moment.
+ *
+ * A journal-mode change takes the database's exclusive lock, and SQLite answers
+ * `SQLITE_BUSY` instead of invoking the busy timeout for it: a second process
+ * that opens a brand-new file while the first holds its migration's lock is
+ * refused at once, not after `BUSY_TIMEOUT_MS`. The conversion is written into
+ * the file, so only the first opens of a database ever retry; afterwards
+ * `PRAGMA journal_mode = WAL` reads the stored mode and returns it.
+ */
+async function enableWal(db: AsyncDatabase): Promise<void> {
+	const deadline = Date.now() + BUSY_TIMEOUT_MS;
+	for (;;) {
+		try {
+			await db.pragma("journal_mode = WAL");
+			return;
+		} catch (err) {
+			if ((err as { code?: string }).code !== "SQLITE_BUSY" || Date.now() >= deadline) throw err;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+	}
+}
+
+/**
+ * The migration proper, run inside one `BEGIN IMMEDIATE` transaction: every object
+ * creation is after its `DROP ... IF EXISTS`, and the write lock makes the run
+ * atomic against another connection opening the same database.
+ *
+ * `CREATE VIEW` and `CREATE TRIGGER` have no `IF NOT EXISTS` form, so the drop and
+ * create of `live_nodes`, `current_nodes` and the FTS triggers cannot be made
+ * idempotent on their own. Run statement by statement, two processes that open the
+ * database at the same moment interleave them — one drops, the other creates, the
+ * first creates and fails with "view live_nodes already exists". Taking the write
+ * lock before the first statement means the second process waits on the busy
+ * timeout and then replays the whole, already-applied migration, which is harmless
+ * because every step is idempotent or guarded by the data it reads.
+ */
+async function migrateSchema(db: AsyncDatabase): Promise<void> {
 	// Create tables in dependency order (messages depends on sessions, etc.)
 	// Use IF NOT EXISTS for idempotency. Schema evolution handled below.
 	await db.exec(`
@@ -38,8 +91,15 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 			file_path TEXT NOT NULL,
 			project TEXT NOT NULL DEFAULT '',
 			source TEXT NOT NULL DEFAULT 'pi',
+			-- The machine that wrote the session. '' on a row indexed before this column
+			-- existed: those sessions are not re-read, because a full re-import costs a
+			-- model run per session and the attribution is worth little against that.
+			host TEXT NOT NULL DEFAULT '',
 			cwd TEXT NOT NULL DEFAULT '',
 			parent_session TEXT,
+			-- What the parent link records: 'fork' (a pi fork, which copies the parent's
+			-- history) or 'child' (a child agent's session). NULL with no parent.
+			parent_kind TEXT CHECK (parent_kind IN ('fork', 'child')),
 			-- The human-readable session name from the host's session_info record
 			-- (Pi) or AI title (Claude), for display in reports. NULL when the
 			-- transcript recorded none — never an empty string.
@@ -110,6 +170,40 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 			PRIMARY KEY (session_id, tool_use_id),
 			FOREIGN KEY (session_id) REFERENCES sessions(id)
 		);
+
+		-- ───────────────────────── session extras ─────────────────────────
+		-- What the source carried that no column above holds, so a transcript can be
+		-- rebuilt from the index (issue #400). Neither table names a harness: the
+		-- vocabulary in a kind or a payload is the source's own. Additive: both are new
+		-- and nothing existing is read or rewritten. A value already in a column of
+		-- messages or sessions is not stored again here.
+		--
+		-- One row per message: its line in the source file, and a JSON object with the
+		-- ordered content blocks (kind and text length, so content_text and
+		-- content_thinking split back into blocks), the record fields the parser drops
+		-- (only those that changed since the previous record, carried forward), the
+		-- usage fields beyond the four token counts, and the original tool name where
+		-- its casing differs.
+		CREATE TABLE IF NOT EXISTS message_extras (
+			message_id TEXT PRIMARY KEY,
+			line INTEGER NOT NULL,
+			extras TEXT NOT NULL,
+			FOREIGN KEY (message_id) REFERENCES messages(id)
+		) WITHOUT ROWID;
+
+		-- One row per source record that is not a message (another record kind, a user
+		-- line flagged as meta, a line that is not JSON) and per small file the host
+		-- writes beside a session (line -1, one row per file, told apart by ref). The payload is the record itself, with
+		-- every string over 2048 characters replaced by its size and SHA-256.
+		CREATE TABLE IF NOT EXISTS session_events (
+			session_id TEXT NOT NULL,
+			line INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			ref TEXT NOT NULL DEFAULT '',
+			payload TEXT NOT NULL,
+			PRIMARY KEY (session_id, line, ref),
+			FOREIGN KEY (session_id) REFERENCES sessions(id)
+		) WITHOUT ROWID;
 
 		-- ───────────────────────── subagent runs ─────────────────────────
 		-- The durable record of child-agent runs, ingested from the artifact
@@ -333,6 +427,19 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 			finished_at TEXT
 		);
 
+		-- One row per analyzer whose lineage has been repaired: the revises edges
+		-- that link the generations written before lineage followed the subject
+		-- (AnalyzerFramework.repairLineage). The repair reads an analyzer's subjects,
+		-- so it covers only the analyzers a run registers, and each is recorded on
+		-- its own. Append-only provenance of a one-time graph repair, never a cursor
+		-- over analysis work. A reader of current nodes refuses an analyzer with
+		-- nodes and no row here, because its counts may still hold both generations.
+		CREATE TABLE IF NOT EXISTS lineage_repairs (
+			analyzer_id TEXT PRIMARY KEY,
+			repaired_at TEXT NOT NULL,
+			edges INTEGER NOT NULL
+		);
+
 		CREATE TABLE IF NOT EXISTS analysis_nodes (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -466,6 +573,11 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 		CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
 		CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source);
 		CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);
+		-- One session's messages of one role (#430). Without it, a query on both
+		-- columns can run on idx_messages_role and read every message of that role
+		-- in the corpus. Building it reads the messages table once, on the first
+		-- migrate after an upgrade.
+		CREATE INDEX IF NOT EXISTS idx_messages_session_role ON messages(session_id, role);
 		CREATE INDEX IF NOT EXISTS idx_background_tasks_session ON background_tasks(session_id);
 		CREATE INDEX IF NOT EXISTS idx_sessions_file ON sessions(file_path);
 		CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
@@ -488,6 +600,12 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 		CREATE INDEX IF NOT EXISTS idx_nodes_output ON analysis_nodes(output_key);
 		CREATE INDEX IF NOT EXISTS idx_nodes_session ON analysis_nodes(session_id);
 		CREATE INDEX IF NOT EXISTS idx_nodes_analyzer ON analysis_nodes(analyzer_id);
+		-- One session's nodes of one analyzer. Without it, a query on both columns
+		-- can run on idx_nodes_analyzer and read every node that analyzer ever
+		-- wrote, across the corpus, to find one session's. The lineage heads run
+		-- once per analyzer per session. Building it reads analysis_nodes once, on
+		-- the first migrate after an upgrade.
+		CREATE INDEX IF NOT EXISTS idx_nodes_session_analyzer ON analysis_nodes(session_id, analyzer_id);
 
 		CREATE INDEX IF NOT EXISTS idx_edges_from ON analysis_edges(from_node_id);
 		CREATE INDEX IF NOT EXISTS idx_edges_to ON analysis_edges(to_ref_id, edge_kind);
@@ -519,6 +637,126 @@ export async function migrate(db: AsyncDatabase): Promise<void> {
 	// intact (they remain the reversible rollback) until a separate change drops
 	// them.
 	await migrateDecisionsToAssertions(db);
+
+	await lowerOldLineCursors(db);
+	await recordParentLinks(db);
+	// After recordParentLinks, which creates the triggers that queue a session whose
+	// link moved: a repair that resolves a codex child's link queues the child and the
+	// parent it now names through them, including on the first migration of a database
+	// written before the triggers existed.
+	await repairCodexParents(db);
+}
+
+/**
+ * Record the parent link of every session indexed before sync recorded it (#416).
+ *
+ * A pi child run's header names no parent; pi records it in the run's path, which
+ * the pi sources read through {@link parentSessionFromRunPath}. Rows indexed before
+ * the always-on `pi` source read the path have a NULL parent, and sync never
+ * re-reads a file whose mtime has not changed, so the link is written here. Only an
+ * empty parent is filled, and only with a session that is indexed: a run whose
+ * parent has no row keeps NULL, and a later migration links it once the parent is.
+ *
+ * Every linked row also gets its `parent_kind`, by the rule sync uses
+ * ({@link parentKindOf}). A row that has one keeps it.
+ *
+ * A link is an input of the analyzers that read it, so a session whose link this
+ * writes, and the parent it names, go back on the plain-fill queue. So does a pi
+ * child run that was linked before the kind existed: it was read as a fork.
+ * Afterwards the triggers {@link PARENT_LINK_TRIGGERS} queue the sessions of every
+ * link that sync or a later migration writes.
+ *
+ * Runs on every migration. A database with nothing to record reads the candidate
+ * rows and writes nothing.
+ */
+export async function recordParentLinks(db: AsyncDatabase): Promise<void> {
+	const candidates = (await db
+		.prepare(
+			`SELECT id, source, file_path, parent_session FROM sessions
+			  WHERE (TRIM(COALESCE(parent_session, '')) <> '' AND parent_kind IS NULL)
+			     OR (TRIM(COALESCE(parent_session, '')) = '' AND file_path LIKE '%run-%session.jsonl')`,
+		)
+		.all()) as Array<{ id: string; source: string; file_path: string; parent_session: string | null }>;
+	const writes = candidates.flatMap((row) => {
+		const kind = parentKindOf(row.source, row.file_path);
+		if (row.parent_session?.trim()) return [{ id: row.id, source: row.source, parent: row.parent_session, kind, linkOnlyIfIndexed: false }];
+		const parent = isChildRunSessionPath(row.file_path) ? parentSessionFromRunPath(row.file_path) : null;
+		return parent && parent !== row.id ? [{ id: row.id, source: row.source, parent, kind, linkOnlyIfIndexed: true }] : [];
+	});
+	if (writes.length === 0) {
+		await db.exec(PARENT_LINK_TRIGGERS);
+		return;
+	}
+	const setKind = db.prepare("UPDATE sessions SET parent_kind = ? WHERE id = ? AND parent_kind IS NULL");
+	const requeue = db.prepare("UPDATE sessions SET analyzed_message_count = NULL WHERE id IN (?, ?)");
+	const link = db.prepare(
+		"UPDATE sessions SET parent_session = ?, parent_kind = ? WHERE id = ? AND TRIM(COALESCE(parent_session, '')) = '' AND EXISTS (SELECT 1 FROM sessions WHERE id = ?)",
+	);
+	await db.transaction(async () => {
+		for (const w of writes) {
+			const changed = w.linkOnlyIfIndexed ? await link.run(w.parent, w.kind, w.id, w.parent) : await setKind.run(w.kind, w.id);
+			const readAsFork = !w.linkOnlyIfIndexed && w.kind === "child" && w.source === "pi";
+			if (changed.changes > 0 && (w.linkOnlyIfIndexed || readAsFork)) await requeue.run(w.id, w.parent);
+		}
+	})();
+	await db.exec(PARENT_LINK_TRIGGERS);
+}
+
+/**
+ * Put a session back on the plain-fill queue when its parent link changes, and the
+ * parents on both ends of the change with it: the link is an input of the units of
+ * the session (message-origin, turn-frustration) and of its parent's work moved to
+ * children (delegation-outcomes). A plain fill only scans sessions on the queue, so
+ * without this a link recorded after the analysis would leave the old units in
+ * place until the session grew.
+ *
+ * Created after {@link recordParentLinks} fills the kinds of rows indexed before
+ * the column existed, so that fill queues only the sessions whose reading moved.
+ */
+const PARENT_LINK_TRIGGERS = `
+	CREATE TRIGGER IF NOT EXISTS sessions_parent_link_ai AFTER INSERT ON sessions
+	WHEN TRIM(COALESCE(NEW.parent_session, '')) <> '' BEGIN
+		UPDATE sessions SET analyzed_message_count = NULL WHERE id = NEW.parent_session;
+	END;
+	CREATE TRIGGER IF NOT EXISTS sessions_parent_link_au AFTER UPDATE OF parent_session, parent_kind ON sessions
+	WHEN OLD.parent_session IS NOT NEW.parent_session OR OLD.parent_kind IS NOT NEW.parent_kind BEGIN
+		UPDATE sessions SET analyzed_message_count = NULL WHERE id IN (NEW.id, OLD.parent_session, NEW.parent_session);
+	END;
+`;
+
+/**
+ * Lower, once, the line cursor of every session whose adapter counted the empty
+ * element after a file's final newline as a line read.
+ *
+ * Pi, Pi subagent and Claude Code sessions indexed before that was fixed keep a
+ * cursor one too high, so the first line appended after the upgrade would still be
+ * skipped. Reading one line again is harmless: messages insert with INSERT OR
+ * IGNORE on their id. The database's `user_version` records that this ran, so a
+ * later `migrate()` leaves the cursors alone. A line lost before the upgrade is not
+ * recovered by this: only a read from line 0 finds it.
+ */
+/** Read `PRAGMA user_version`. better-sqlite3 answers with an array of rows: [{ user_version: n }]. */
+async function readUserVersion(db: AsyncDatabase): Promise<number> {
+	const rows = (await db.pragma("user_version")) as unknown;
+	const first = Array.isArray(rows) ? (rows[0] as { user_version?: unknown } | undefined) : undefined;
+	// Any other shape stops the migration: guessing "0" would lower every cursor again on each start.
+	if (typeof first?.user_version !== "number") throw new Error(`unexpected PRAGMA user_version result: ${JSON.stringify(rows)}`);
+	return first.user_version;
+}
+
+export async function lowerOldLineCursors(db: AsyncDatabase, hooks: { afterUpdate?: () => Promise<void> } = {}): Promise<void> {
+	if ((await readUserVersion(db)) >= 1) return;
+	// The cursor change and the version that records it are one transaction: a crash
+	// between them rolls both back, and a second process that opened the database at the
+	// same moment reads the version again under the transaction, so the cursors are
+	// lowered once in total. SQLite keeps `user_version` in the database header, and it
+	// is written inside a transaction like any other change.
+	await db.transaction(async () => {
+		if ((await readUserVersion(db)) >= 1) return;
+		await db.exec("UPDATE sessions SET last_line = last_line - 1 WHERE source IN ('pi', 'pi-subagent', 'claude') AND last_line > 0");
+		if (hooks.afterUpdate) await hooks.afterUpdate();
+		await db.exec("PRAGMA user_version = 1");
+	})();
 }
 
 /**
@@ -570,6 +808,24 @@ async function addMissingColumns(db: AsyncDatabase): Promise<void> {
 	// sessions: tool_inventory (active tool set capture; NULL = UNKNOWN)
 	if (!(await hasColumn("sessions", "tool_inventory"))) {
 		await db.exec("ALTER TABLE sessions ADD COLUMN tool_inventory TEXT");
+	}
+
+	// sessions: the machine that wrote the session, so a mirrored tree from another
+	// computer stays distinguishable from the local one. Existing rows keep '' — they
+	// are not re-read, because a full re-import costs a model run per session and the
+	// attribution of an old session is worth little against that.
+	if (!(await hasColumn("sessions", "host"))) {
+		await db.exec("ALTER TABLE sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
+		// A database that predates the column holds only this machine's sessions, because that is
+		// the only place sync read them. Naming the local host costs one UPDATE, where a re-import
+		// would cost a model run per session to attribute rows that are already here.
+		await db.prepare("UPDATE sessions SET host = ? WHERE host = ''").run(os.hostname());
+	}
+
+	// sessions: what a parent link records (#416). `recordParentLinks`, at the end of
+	// the migration, fills it on every linked row, so no re-read is needed.
+	if (!(await hasColumn("sessions", "parent_kind"))) {
+		await db.exec("ALTER TABLE sessions ADD COLUMN parent_kind TEXT CHECK (parent_kind IN ('fork', 'child'))");
 	}
 
 	// messages: add source column if missing
@@ -779,7 +1035,9 @@ async function migrateAnalysisNodesRecipeUniqueness(db: AsyncDatabase): Promise<
 	// `analysis_nodes`, and SQLite refuses to rename a table a view reads.
 	await db.exec("DROP VIEW IF EXISTS live_nodes");
 	await db.exec("DROP VIEW IF EXISTS current_nodes");
-	await db.exec("PRAGMA foreign_keys = OFF");
+	// Foreign keys are already off for the whole migration (see `migrate`), which is
+	// what lets the rebuilt table be dropped while `analysis_edges` may still name
+	// node ids the old one held.
 	await db.exec(`
 		CREATE TABLE analysis_nodes_new (
 			id TEXT PRIMARY KEY,
@@ -819,7 +1077,6 @@ async function migrateAnalysisNodesRecipeUniqueness(db: AsyncDatabase): Promise<
 		FROM analysis_nodes`);
 	await db.exec("DROP TABLE analysis_nodes");
 	await db.exec("ALTER TABLE analysis_nodes_new RENAME TO analysis_nodes");
-	await db.exec("PRAGMA foreign_keys = ON");
 }
 
 /**

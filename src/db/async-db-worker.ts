@@ -53,8 +53,22 @@ function makeMutex() {
 	};
 }
 
-const dbPath = (workerData as { dbPath: string }).dbPath;
-const db = new Database(dbPath);
+const { dbPath, readonly, timeout } = workerData as { dbPath: string; readonly: boolean; timeout: number };
+
+/**
+ * The connection, or why it could not be opened. A read-only open requires the
+ * file to exist, so it never creates an empty database. A failed open answers
+ * every request with its error instead of crashing the worker, which would leave
+ * the caller waiting on a reply that never comes.
+ */
+let db: Database.Database;
+let openError: Error | undefined;
+try {
+	// `timeout` is SQLite's busy timeout, in milliseconds (BUSY_TIMEOUT_MS).
+	db = new Database(dbPath, { readonly, fileMustExist: readonly, timeout });
+} catch (err) {
+	openError = err instanceof Error ? err : new Error(String(err));
+}
 // Keys are the SQL string; values are the prepared Statement.
 const stmtCache = new Map<string, Database.Statement>();
 const mutex = makeMutex();
@@ -89,7 +103,23 @@ function allStmt(sql: string, params: unknown) {
 	return s.all();
 }
 
+/**
+ * The statement that starts a transaction in the caller's mode: none for a
+ * deferred BEGIN, "IMMEDIATE" to take the write lock now. Any other mode is an
+ * error, because a silent deferred BEGIN would hand a caller that asked for
+ * the lock the upgrade that fails with SQLITE_BUSY_SNAPSHOT.
+ */
+function beginStatement(mode: string | undefined): string {
+	if (mode === undefined) return "BEGIN";
+	if (mode === "IMMEDIATE") return "BEGIN IMMEDIATE";
+	throw new Error(`unknown begin mode: ${JSON.stringify(mode)}`);
+}
+
 function run(msg: WorkerMsg): unknown {
+	if (openError !== undefined) {
+		if (msg.op === "close") return undefined;
+		throw openError;
+	}
 	switch (msg.op) {
 		case "run":
 			return mono(runStmt(msg.sql!, msg.params));
@@ -103,7 +133,7 @@ function run(msg: WorkerMsg): unknown {
 		case "pragma":
 			return mono(db.pragma(msg.sql!));
 		case "begin":
-			db.exec("BEGIN");
+			db.exec(beginStatement(msg.sql));
 			return undefined;
 		case "commit":
 			db.exec("COMMIT");

@@ -43,6 +43,7 @@ import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { SESSION_OVERVIEW_DEF } from "../session-overview/index.js";
 import { getSessionScope, listOpenProposalsForSession } from "../../../db/queries.js";
 import { DEFAULT_RULE_RESTATEMENT_CONFIG, type RuleRestatementConfig } from "./config.js";
+import { ruleRestatementFingerprint } from "./fingerprint.js";
 import {
 	InstructionFile,
 	InstructionScope,
@@ -141,9 +142,11 @@ function configOf(raw: unknown): RuleRestatementConfig {
 }
 
 export const ruleRestatementAnalyzer: Analyzer = {
+	subjectOfNode: (content) => (typeof content["proposal_input_key"] === "string" ? content["proposal_input_key"] : undefined),
 	def: RULE_RESTATEMENT_DEF,
 	version: RULE_RESTATEMENT_VERSION,
 	prompts: PROMPTS,
+	fingerprint: [ruleRestatementFingerprint],
 	defaultConfig: {
 		id: "",
 		analyzerId: RULE_RESTATEMENT_DEF.id,
@@ -196,6 +199,8 @@ export const ruleRestatementAnalyzer: Analyzer = {
 				sourceSetHash: shortHash(`rule-restatement(${p.input_key}|${computeSourceSetHash(corpusSources)})`),
 				anchorKind: "session" as const,
 				anchorRef: ctx.sessionId,
+				// One check per proposal: the proposal is the subject.
+				subject: p.input_key,
 				meta: meta as unknown as Record<string, unknown>,
 			};
 		});

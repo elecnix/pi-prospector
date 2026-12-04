@@ -12,6 +12,7 @@ import type { AsyncDatabase } from "../db/async-db.js";
 import type { TurnPair } from "./analyzers/turn-pair-core/build.js";
 import type { CwdSmoothnessCache } from "./analyzers/session-overview/cross-session.js";
 import type { DecisionCaller } from "./decision-model.js";
+import type { FingerprintContributor } from "../fingerprint/contributor.js";
 
 // ─────────────────────────── enumerations ───────────────────────────
 
@@ -142,6 +143,13 @@ export const AnalysisUnit = Type.Object({
 	sourceSetHash: Type.String(),
 	anchorKind: Type.Union([Type.Literal("session"), Type.Literal("message")]),
 	anchorRef: Type.String(),
+	/**
+	 * What the unit is about within its anchor, when an analyzer plans several
+	 * units on one anchor: a term, a pull request, a proposal. Stable as the
+	 * session grows. Leave it unset when the analyzer plans at most one unit per
+	 * anchor: the anchor alone is then the subject. See {@link Analyzer.subjectOfNode}.
+	 */
+	subject: Type.Optional(Type.String()),
 	meta: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 });
 export type AnalysisUnit = Static<typeof AnalysisUnit>;
@@ -193,6 +201,13 @@ export const MessageRow = Type.Object({
 	stop_reason: Type.Union([Type.String(), Type.Null()]),
 	/** Why the generation failed, verbatim from the host, or null when it did not. */
 	error_message: Type.Union([Type.String(), Type.Null()]),
+	/**
+	 * The provider's id for the response this row belongs to, or null when the
+	 * host recorded none. Claude Code writes one response's tool calls as
+	 * several rows that share this id, so it is what joins them into one step.
+	 * Optional because a row built by hand outside the database may leave it out.
+	 */
+	provider_message_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 });
 export type MessageRow = Static<typeof MessageRow>;
 
@@ -587,6 +602,14 @@ export interface Analyzer {
 	/** Absolute path a disk-loaded analyzer was loaded from (diagnostics only). */
 	sourcePath?: string;
 	/**
+	 * The subject of a node this analyzer wrote, read back from its content: the
+	 * value its plan puts in {@link AnalysisUnit.subject}. An analyzer that sets a
+	 * unit's subject sets this too, so the framework can find the node a new
+	 * generation replaces, nodes written before subjects existed included.
+	 * Returns undefined for content it cannot read.
+	 */
+	subjectOfNode?: (content: Record<string, unknown>) => string | undefined;
+	/**
 	 * The subject kinds whose ACTIVE assertions fold into this analyzer's config
 	 * fingerprint, so muting one of them marks this analyzer's nodes stale for the
 	 * `config` reason (a plain fill leaves them alone, `--revise config` recomputes
@@ -645,6 +668,19 @@ export interface Analyzer {
 	 * Optional: an analyzer with no outputs is unaffected.
 	 */
 	outputs?: readonly AnalyzerOutput[];
+	/**
+	 * Sections this analyzer adds to the corpus fingerprint (`prospect fingerprint`).
+	 *
+	 * Like an output, a contributor reads the finished graph and writes nothing.
+	 * It declares the section's measures and how to read their rows; the
+	 * fingerprint applies the minimum group size and builds the strict schema
+	 * from the declaration, so a contributor cannot publish a value outside a
+	 * number, a day, or a member of a list it fixed in advance. Export them
+	 * from `fingerprint.ts` beside `index.ts`.
+	 *
+	 * Optional: an analyzer with no contributors is unaffected.
+	 */
+	fingerprint?: readonly FingerprintContributor[];
 }
 
 // ─────────────────────────── outputs ───────────────────────────
@@ -719,10 +755,20 @@ export interface ClassifiedUnit {
 	priorNodeId?: string;
 	/** For `stale` units: the prior node's content-addressed output_key (the `revises` edge target). */
 	priorOutputKey?: string;
-	/** For `stale` units: the prior node's content, which a run's `reviseWhere` filters match against. */
+	/**
+	 * For `stale` units: the latest prior node's content, which a run's
+	 * `reviseWhere` filters match first. A version-stale unit also offers the
+	 * earlier nodes of its lineage to the filter.
+	 */
 	priorContentJson?: string;
 	/** For `stale` units: why it is out of date (any of major/minor/config). Empty otherwise. */
 	reasons: ReviseReason[];
+	/**
+	 * Output keys of the current generation of this unit's subject: the nodes a
+	 * new node for this unit revises. Set by a run for a unit it computes; empty
+	 * when the subject has no node yet, or when the plan leaves it ambiguous.
+	 */
+	supersedes?: string[];
 }
 
 export interface RunSummary {

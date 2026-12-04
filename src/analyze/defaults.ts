@@ -47,10 +47,15 @@ import { prOpenedAnalyzer } from "./analyzers/pr-opened/index.js";
 import { repoIdentityAnalyzer } from "./analyzers/repo-identity/index.js";
 import { skillUseAnalyzer } from "./analyzers/skill-use/index.js";
 import { gitCommandsAnalyzer } from "./analyzers/git-commands/index.js";
+import { toolBatchingAnalyzer } from "./analyzers/tool-batching/index.js";
 import { activityWindowsAnalyzer } from "./analyzers/activity-windows/index.js";
 import { delegationOutcomesAnalyzer } from "./analyzers/delegation-outcomes/index.js";
 import { timeEconomyAnalyzer } from "./analyzers/time-economy/index.js";
 import { staleVerificationAnalyzer } from "./analyzers/stale-verification/index.js";
+import { regressionSignalAnalyzer } from "./analyzers/regression-signal/index.js";
+import { regressionAttributionAnalyzer } from "./analyzers/regression-attribution/index.js";
+import { regressionVerdictAnalyzer } from "./analyzers/regression-verdict/index.js";
+import { regressionPreventionAnalyzer } from "./analyzers/regression-prevention/index.js";
 import { verificationCommandsAnalyzer } from "./analyzers/verification-commands/index.js";
 import { filesInPlayAnalyzer } from "./analyzers/files-in-play/index.js";
 import { navigationEfficiencyAnalyzer } from "./analyzers/navigation-efficiency/index.js";
@@ -99,6 +104,7 @@ export const DEFAULT_ANALYZER_IDS = [
 	"similarity-cluster",
 	"friction-accumulation",
 	"tool-inventory-tax",
+	"tool-batching",
 	"context-economy",
 	"cache-economy",
 	"routing-opportunity",
@@ -114,6 +120,10 @@ export const DEFAULT_ANALYZER_IDS = [
 	"token-units",
 	"request-classes",
 	"session-overview",
+	"regression-signal",
+	"regression-attribution",
+	"regression-verdict",
+	"regression-prevention",
 	"rule-restatement",
 ] as const;
 
@@ -248,6 +258,9 @@ export const BUILTIN_ANALYZERS: Analyzer[] = [
 	// The commits, pushes, and pull request merges each session ran. Deterministic,
 	// standalone, one metric node per session; it proposes nothing.
 	gitCommandsAnalyzer,
+	// How much work each step asked for at once: tool calls per step and statements
+	// per shell call. Deterministic, standalone, one metric node per session.
+	toolBatchingAnalyzer,
 	// When each session was running, as merged activity windows. The `concurrency`
 	// output folds them across sessions at read time. Deterministic, standalone.
 	activityWindowsAnalyzer,
@@ -426,6 +439,18 @@ export const BUILTIN_ANALYZERS: Analyzer[] = [
 	// Consumes session-overview, so it runs after it; plans nothing for a session
 	// with no rule-shaped proposal or no instruction file on disk.
 	ruleRestatementAnalyzer,
+	// The regression retrospective: each layer answers a question the previous one
+	// cannot. `regression-signal` labels a session that states a defect came from an
+	// earlier change. `regression-attribution` joins that blame to the pull request and
+	// to the session that opened it. `regression-verdict` judges what the transcript only
+	// implies, including a cause the agent never identified. `regression-prevention`
+	// groups those verdicts corpus-wide and files one proposal per recurring cause class.
+	// The deterministic layers come first so a reader meets the cheap gate before the
+	// one that calls a model.
+	regressionSignalAnalyzer,
+	regressionAttributionAnalyzer,
+	regressionVerdictAnalyzer,
+	regressionPreventionAnalyzer,
 ];
 
 export async function registerDefaults(framework: AnalyzerFramework): Promise<void> {

@@ -5,8 +5,10 @@
  * session into DB-ready rows. The sync loop handles cursor checks, transaction
  * wrapping, and cursor updates — the adapter owns only source-specific logic.
  */
+import type { AsyncDatabase } from "../db/async-db.js";
 import type { DiscoveredSession } from "../types.js";
 import type { SessionInsert, MessageInsert, BackgroundTaskInsert } from "../db/queries.js";
+import type { MessageExtrasInsert, SessionEventInsert } from "../db/extras-queries.js";
 
 export interface ParsedSession {
 	/** Ready for upsertSessions(). */
@@ -22,6 +24,21 @@ export interface ParsedSession {
 	 * record. Without it a background call times as near-instant (issue #306).
 	 */
 	backgroundTasks?: BackgroundTaskInsert[];
+	/**
+	 * What the source carried that no message column holds (#400): one entry per
+	 * message in `messages` it has any record of, and one per source record that is
+	 * not a message. Both are optional, so a source fills them when it can rebuild its
+	 * own transcript and leaves them out when it cannot.
+	 */
+	/**
+	 * True when the file is a rebuild an export wrote, not an original transcript. The
+	 * sync then inserts messages it does not have and writes nothing else from the file.
+	 */
+	rebuilt?: boolean;
+	/** For a batched read: true on the final batch of the file. */
+	lastBatch?: boolean;
+	extras?: MessageExtrasInsert[];
+	events?: SessionEventInsert[];
 	/** Number of source units processed (lines for files, rows for DB sources). */
 	processedCount: number;
 	/** Timestamp to record in the cursor after successful insert. */
@@ -33,6 +50,14 @@ export interface ParsedSession {
 export interface SessionSourceAdapter {
 	/** The `source` tag stored on every session/message row this adapter produces. */
 	readonly source: string;
+
+	/**
+	 * The machine whose sessions this adapter reads, recorded on every session it
+	 * discovers. Set when the composition root builds one adapter per configured
+	 * root, and absent for a single local root, where the sync records the local
+	 * hostname instead.
+	 */
+	readonly host?: string;
 
 	/**
 	 * Claim order for the sync loop: `runSync` claims each file once and the
@@ -71,6 +96,28 @@ export interface SessionSourceAdapter {
 	 * @param resumeLine - line/event offset to resume from (0 = full parse)
 	 */
 	read(disc: DiscoveredSession, resumeLine: number): Promise<ParsedSession>;
+
+	/**
+	 * Parse one session as a stream of batches, so no more than one batch of the file is
+	 * in memory. Each batch is a `ParsedSession` for the lines it covers: `processedCount`
+	 * is the cursor after it, and `lastBatch` is true on the final one. A source that
+	 * implements it is read this way by the sync loop; one that does not is read whole
+	 * by `read()`, and a file too large for that is skipped with a classified error.
+	 */
+	readBatches?(disc: DiscoveredSession, resumeLine: number): AsyncGenerator<ParsedSession>;
+
+	/**
+	 * Resolve the parent links of the sessions this source wrote, once the run has
+	 * read every file.
+	 *
+	 * A source whose host records a parent as an id its own rows do not carry needs
+	 * the index to turn it into one — Codex records a bare thread id where a row is
+	 * keyed by that id and a file name. The sync loop calls this after the last
+	 * file, inside the run, so the run leaves no link it could have resolved and a
+	 * reader never waits for the next command. A source whose links are already row
+	 * ids, or that has no rows to repair, declares none.
+	 */
+	linkParents?(db: AsyncDatabase): Promise<void>;
 }
 
 /** Priority of an adapter that declares none: after every built-in. */
@@ -83,4 +130,29 @@ export const DEFAULT_SOURCE_PRIORITY = 100;
  */
 export function sortSourceAdapters(adapters: SessionSourceAdapter[]): SessionSourceAdapter[] {
 	return [...adapters].sort((a, b) => (a.priority ?? DEFAULT_SOURCE_PRIORITY) - (b.priority ?? DEFAULT_SOURCE_PRIORITY));
+}
+
+
+/** Put the batches of one file together as one `ParsedSession`, for a caller that wants the whole read. */
+export async function collectBatches(batches: AsyncGenerator<ParsedSession>): Promise<ParsedSession> {
+	let out: ParsedSession | null = null;
+	for await (const b of batches) {
+		if (!out) {
+			out = { ...b, messages: [...b.messages], extras: [...(b.extras ?? [])], events: [...(b.events ?? [])], backgroundTasks: [...(b.backgroundTasks ?? [])] };
+			continue;
+		}
+		out.messages.push(...b.messages);
+		out.extras!.push(...(b.extras ?? []));
+		out.events!.push(...(b.events ?? []));
+		out.backgroundTasks!.push(...(b.backgroundTasks ?? []));
+		out.session = b.session;
+		out.processedCount = b.processedCount;
+		out.processedTimestamp = b.processedTimestamp;
+		out.forksResolved += b.forksResolved;
+		// `rebuilt` belongs to the whole file, so any batch that says so makes the collected read say so.
+		out.rebuilt = out.rebuilt || b.rebuilt;
+		out.lastBatch = b.lastBatch;
+	}
+	if (!out) throw new Error("a batched read yielded no batch");
+	return out;
 }

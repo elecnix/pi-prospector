@@ -12,7 +12,8 @@ import { AnalyzerFramework } from "../../src/analyze/framework.js";
 import { createMockLLM } from "../../src/analyze/mock-llm.js";
 import { createMockDecisionModel } from "../../src/analyze/mock-decision-model.js";
 import { DEFAULT_MODEL_TIERS } from "../../src/analyze/model-tiers.js";
-import { verificationCommandsAnalyzer } from "../../src/analyze/analyzers/verification-commands/index.js";
+import { verificationCommandsAnalyzer, VERIFICATION_COMMANDS_VERSION } from "../../src/analyze/analyzers/verification-commands/index.js";
+import { insertEdge } from "../../src/db/analysis-queries.js";
 import { staleVerificationAnalyzer } from "../../src/analyze/analyzers/stale-verification/index.js";
 import type { AsyncDatabase } from "../../src/db/async-db.js";
 import type { DecisionAnswer } from "../../src/analyze/decision-model.js";
@@ -181,6 +182,34 @@ describe("verification-commands component test", () => {
 		}
 	});
 
+	it("two commands that differ only in a secret are one unit and pay once", async () => {
+		const { db, close } = await tempDb();
+		try {
+			await insertSession(db, "vc-9");
+			await insertMessages(db, "vc-9", [
+				call("v1", "bash", { command: "API_TOKEN=aaa tools/ci/verify-all" }, 10),
+				done("v1", "bash", 130),
+				call("c1", "bash", { command: "git commit -m 'chore: one'" }, 140),
+				done("c1", "bash", 141),
+				call("v2", "bash", { command: "API_TOKEN=bbb tools/ci/verify-all" }, 200),
+				done("v2", "bash", 320),
+				call("c2", "bash", { command: "git commit -m 'chore: two'" }, 330),
+				done("c2", "bash", 331),
+			]);
+			const { fw, decision } = await framework(db, "jev/jev-1.13.0");
+			await fw.run("vc-9", {});
+
+			assert.equal(decision.calls.length, 1, "the redacted command is one unit");
+			const nodes = (await db
+				.prepare("SELECT content_json FROM analysis_nodes WHERE analyzer_id = 'verification-commands'")
+				.all()) as Array<{ content_json: string }>;
+			assert.equal(nodes.length, 1);
+			assert.match(JSON.parse(nodes[0]!.content_json)["command"] as string, /API_TOKEN=<redacted> tools\/ci\/verify-all/);
+		} finally {
+			await close();
+		}
+	});
+
 	it("the off-switch keeps every command line on the machine", async () => {
 		const { db, close } = await tempDb();
 		try {
@@ -322,6 +351,52 @@ describe("verification-commands component test", () => {
 
 			const scanned = (await other.fw.scan("sv-3")).filter((c) => c.analyzerId === "stale-verification");
 			assert.ok(scanned.length > 0 && scanned.every((c) => c.status === "stale" && c.reasons.includes("config")));
+		} finally {
+			await close();
+		}
+	});
+
+	it("a minor revise brings back a verdict the session-wide lineage repair hid", async () => {
+		const { db, close } = await tempDb();
+		try {
+			await seed(db, "vc-hidden", [
+				{ role: "user" as const, text: "Check both.", timestamp: at(0) },
+				call("v1", "bash", { command: "tools/ci/verify-all" }, 10),
+				done("v1", "bash", 130),
+				call("v2", "bash", { command: "tools/ci/lint-all" }, 140),
+				done("v2", "bash", 260),
+				call("c1", "bash", { command: "git commit -m 'fix: parse dates'" }, 270),
+				done("c1", "bash", 271),
+			]);
+			const decision = createMockDecisionModel({ responder: () => FULL, inputTokensPerCall: 200 });
+			const build = async (analyzer: typeof verificationCommandsAnalyzer) => {
+				const fw = new AnalyzerFramework({
+					db,
+					llm: createMockLLM({ responder: () => "unused" }).caller,
+					decide: decision.caller,
+					modelTiers: DEFAULT_MODEL_TIERS,
+					configOverrides: { "verification-commands": { decisionModel: "jev/jev-1.13.0" } },
+				});
+				await fw.register(analyzer);
+				return fw;
+			};
+			const current = async () =>
+				((await db
+					.prepare("SELECT json_extract(content_json, '$.command') AS command FROM current_nodes WHERE analyzer_id = 'verification-commands' ORDER BY command")
+					.all()) as Array<{ command: string }>).map((r) => r.command);
+
+			// The 1.0 verdicts, which named no subject.
+			await (await build({ ...verificationCommandsAnalyzer, version: { ...VERIFICATION_COMMANDS_VERSION, major: 1, minor: 0 } })).run("vc-hidden", {});
+			const nodes = (await db
+				.prepare("SELECT id, output_key FROM analysis_nodes WHERE analyzer_id = 'verification-commands' ORDER BY id")
+				.all()) as Array<{ id: string; output_key: string }>;
+			assert.equal(nodes.length, 2);
+			// What the #419 repair did to them: one session-wide subject, so the newer verdict revised the older.
+			await insertEdge(db, { fromNodeId: nodes[1]!.id, toRefKind: "analysis_node", toRefId: nodes[0]!.output_key, edgeKind: "revises", ordinal: 0 });
+			assert.equal((await current()).length, 1);
+
+			await (await build(verificationCommandsAnalyzer)).run("vc-hidden", { revise: ["minor"] });
+			assert.deepEqual(await current(), ["tools/ci/lint-all", "tools/ci/verify-all"]);
 		} finally {
 			await close();
 		}

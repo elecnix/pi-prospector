@@ -20,5 +20,13 @@ export const metrics: MetricDefinition[] = [
 			"Stale-verification reads the verdict to name the full checks in its advice. It does not use the verdict to decide what a verification run is.",
 			LIMIT_VERSIONS,
 		],
+		seriesBreaks: [
+			{
+				version: "1.1",
+				effect:
+					"Each command is the subject of its own verdict. On an index whose lineage repair ran before 1.1, a session kept one current verdict, so counts per verdict there rise once its nodes are redrawn.",
+				repair: "prospect analyze --analyzer verification-commands --revise minor",
+			},
+		],
 	},
 ];

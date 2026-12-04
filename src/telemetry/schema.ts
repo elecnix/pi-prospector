@@ -58,6 +58,7 @@ export const KNOWN_ANALYZER_IDS = [
 	"similarity-cluster",
 	"friction-accumulation",
 	"tool-inventory-tax",
+	"tool-batching",
 	"context-economy",
 	"cache-economy",
 	"routing-opportunity",
@@ -76,6 +77,10 @@ export const KNOWN_ANALYZER_IDS = [
 	"rule-restatement",
 	"proposal-validate",
 	"custom",
+	"regression-signal",
+	"regression-attribution",
+	"regression-verdict",
+	"regression-prevention",
 ] as const;
 
 /** Harnesses a report may name. A session from a custom source reports as `other`. */

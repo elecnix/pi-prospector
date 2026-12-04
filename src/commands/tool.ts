@@ -13,6 +13,7 @@ import { getLatestAnalyzeRuns } from "../db/analysis-queries.js";
 import { readNodes, readNodeDetail, type NodesQuery } from "./nodes.js";
 import { readSessionSummary } from "./show.js";
 import { readLeaks, type LeaksQuery } from "./leaks.js";
+import { renderFingerprint, withReadOnlyIndex } from "./fingerprint.js";
 import { readSearch, searchSyntaxHelp, type SearchQuery } from "./search.js";
 import { listAssertions } from "../db/assertions.js";
 import type { Proposal } from "../types.js";
@@ -52,6 +53,28 @@ function decisionInputFrom(params: Record<string, unknown>): DecisionInput {
 	};
 }
 
+/** The flag string the fingerprint command parses, from the tool's params. */
+function fingerprintFlags(params: Record<string, unknown>): string {
+	const flags: string[] = [];
+	for (const [param, flag] of [["source", "--source"], ["from", "--from"], ["to", "--to"], ["as_of", "--as-of"], ["format", "--format"]] as const) {
+		const value = params[param];
+		if (typeof value !== "string" || value === "") continue;
+		// The command splits its flags on whitespace, so a value with a space would add a flag of its own.
+		if (/\s/.test(value)) throw new Error(`${param} must not contain whitespace, got '${value}'`);
+		flags.push(flag, value);
+	}
+	return flags.join(" ");
+}
+
+async function fingerprintAction(params: Record<string, unknown>): Promise<ToolResult> {
+	try {
+		const { text: body, fingerprint } = await withReadOnlyIndex((db) => renderFingerprint(db, fingerprintFlags(params)));
+		return text(body, fingerprint);
+	} catch (err) {
+		return text(`prospect fingerprint: ${err instanceof Error ? err.message : String(err)}`, {});
+	}
+}
+
 export async function executeProspectTool(
 	_toolCallId: string,
 	params: Record<string, unknown>,
@@ -59,6 +82,9 @@ export async function executeProspectTool(
 	_onUpdate: unknown,
 	ctx: ExtensionCommandContext,
 ): Promise<ToolResult> {
+	// The fingerprint only reads, so it opens the index read-only and never
+	// migrates it; every other action shares one migrated connection.
+	if (params.action === "fingerprint") return fingerprintAction(params);
 	const db = openAsyncDatabase(getDbPath());
 	await migrate(db);
 	try {
@@ -315,12 +341,14 @@ Analysis-graph & point-in-time commands (slash commands):
   - /prospect-show <proposal-id> — a proposal + the verbatim turns it was synthesised from
   - /prospect-show --session <id> — the session summary + its evidence (consumed turns, produced proposals, contrast siblings)
   - prospect tool action leaks / /prospect-leaks [--severity <critical|high|medium>] [--limit n] [--source pi|claude|codex|opencode|cline] — which sessions contain detected secrets, per finding: rule, redacted preview, fingerprint, message anchor
+  - prospect tool action fingerprint / /prospect-fingerprint [--source a,b] [--from DAY] [--to DAY] [--as-of DAY] [--format json|csv] — a shareable JSON fingerprint of the sessions: objective and inferred figures apart, nothing resting on fewer than 5 sessions, no content or ids
   - prospect tool action search / /prospect-search <query> [--kind all|messages|proposals] [--limit n] [--source pi|claude|codex|opencode|cline] — FTS5 content search over proposals and the session corpus: record kind, id, session, highlighted snippet, bm25 ranking; query syntax: plain terms (implicit AND), "quoted phrases", prefix term*, OR / NOT / AND, NEAR(a b, n), column:term (messages: content_text, content_thinking; proposals: title, summary, detail, evidence)
   - /prospect-stats --as-of <ts|7d> | --as-of-run <id> — stats as of a past point
   - /prospect-proposals --as-of <ts> — proposals with status reconstructed from decisions
   - /prospect-runs — list recent runs (ids for diff --runs / --as-of-run)
   - /prospect-diff --unit <analyzer> <sset> | --runs <A> <B> | --as-of <T1> <T2> [--full]
   - /prospect-gc --run <id> | --analyzer <id> | --since <ts> [--apply] — retract output (dry run by default)
+  - /prospect-export-session --session <id> | --all-missing [--out DIR] — rebuild a Claude Code transcript from the index, best effort
   - /prospect-retract --list | --undo <gcId> | --purge --retracted-before <ts>
   - /prospect-verify — now also validates every edge's referential integrity
 

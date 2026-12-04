@@ -114,6 +114,16 @@ roughly the order concepts build on one another.
 - **Tool call** — a single invocation of a tool by the agent within a step,
   carrying a name and arguments. Tool calls are the finest-grained unit of
   agent action; their sequence within a session is the **tool-call trajectory**.
+- **Step batch** — the tool calls one step issued. Its size is how many calls
+  the model asked for in one response. Claude Code writes one response as
+  several rows that share a provider message id, so the step comes from that
+  id and not from the row. The host may still run the calls one after another.
+  The provider message id started a capture era: a Claude Code row synced
+  before it was stored is a step of its own, and its batch size is unknown.
+- **Shell statement** — one command a shell call runs, separated from the next
+  by `&&`, `||`, `;`, a background `&`, or a newline. A pipeline is one
+  statement that runs several programs. Packing statements into one shell call
+  is the other way an agent batches work, beside a step batch.
 - **Normalized arguments** — a canonical, comparison-ready representation of a
   tool call's arguments. For `bash` calls the `command` string is the normalized
   form (with known-flag prefixes stripped of values); for structured tools the
@@ -318,17 +328,30 @@ path could reach would vanish the moment a run chose the other.
 - **Unit** — one planned piece of work: a source set plus where its result would
   anchor. A unit is the thing that does or does not yet have a corresponding
   node.
+- **Subject** — what a unit is about, which stays the same while its inputs
+  change: the unit's anchor, plus a subject the analyzer names when it plans
+  several units on one anchor (a term, a pull request, a proposal). The source
+  set is not the subject. A session-level unit that reads every message gets a
+  new source set each time the session grows, yet it is still about the same
+  session. An analyzer that names subjects on its units also reads the subject
+  back from a node's content, so nodes written before subjects existed group
+  the same way. Units of one plan that share an anchor and name no subject have
+  no subject to tell them apart, and they keep the lineage of their source set.
 - **Scan** — the act of comparing every planned unit against the existing graph
   and classifying it. Scanning is cheap (fingerprint lookups, no model calls)
   and is how the system decides what, if anything, needs doing. This replaces
   any notion of progress cursors or crash bookkeeping.
 - **Unit status** — the result of classifying a unit during a scan:
-  - **missing** — no *successful* node exists for this unit's recipe. Either it
-    has never been attempted, or prior attempts only produced error nodes (which
-    carry a decoupled identity and never satisfy a recipe). Missing work is always
-    done, even by a frugal run.
-  - **stale** — a node exists for this subject but under a different recipe than
-    the current one. Staleness carries its *reasons*: **major** or **minor** (the
+  - **missing** — no *successful* node exists for this unit's source set. Either
+    it has never been attempted, its inputs changed (the session grew, or an
+    upstream conclusion moved), or prior attempts only produced error nodes
+    (which carry a decoupled identity and never satisfy a recipe). Missing work
+    is always done, even by a frugal run, with one exception: a unit whose
+    subject holds a node of a newer analyzer version is not computed, because a
+    downgrade never replaces a newer conclusion (see **Supersession**). When the
+    subject already has a current node, the new node revises it.
+  - **stale** — a node exists for this unit's source set but under a different
+    recipe than the current one. Staleness carries its *reasons*: **major** or **minor** (the
     analyzer's version moved — graded by the author) and/or **config** (the
     user's setup changed — ungraded). A unit can be stale for several reasons at
     once.
@@ -362,6 +385,15 @@ path could reach would vanish the moment a run chose the other.
   major/minor grade, so you choose any combination (major-plus-config, or
   everything). Recomputing records each result as a new version linked by a
   *revises* edge.
+- **Supersession** — every node a run writes revises the current nodes of its
+  subject: the stale predecessor with its source set, and any node drawn from
+  older inputs. So a subject has one current node, whether its newest node came
+  from a revise or from a session that grew. A plan that leaves a subject
+  ambiguous (units sharing an anchor without naming a subject, or a subject
+  whose current nodes include two from one run) gets no such edge, because
+  nothing says which old node a new one replaces. A run never replaces a node
+  of a newer analyzer version: a unit whose subject holds one is not computed,
+  just as a downgrade grades no stale reason.
 - **Selection versus recompute** — the reasons decide *which* out-of-date units a
   run touches; they never decide *what to recompute toward*. A selected unit is
   always recomputed to the **current recipe in full** — latest version, latest
@@ -370,17 +402,23 @@ path could reach would vanish the moment a run chose the other.
   absorbs every pending change for that same unit at once and you never get a
   half-updated node.
 - **Revise filter** — a further narrowing of the selection: a stale unit is
-  selected only when its *prior* node's content matches every filter (for
-  example, only the lexicon terms whose current verdict is `category=profanity`).
-  It is selection, never recompute: a selected unit is still recomputed to the
-  current recipe in full, a *missing* unit has no prior node and is always filled,
-  and every unit the filter leaves out stays stale for a later, wider run. It
-  exists for a version bump that can only change some conclusions — a category
-  split in two can only move the verdicts filed under the old category — so the
-  run pays for those and nothing else. The filter is run input, not config: it
-  never enters a recipe, and the run records it beside its reasons.
+  selected when its *prior* node's content matches every filter (for example,
+  only the lexicon terms whose current verdict is `category=profanity`). When
+  that node predates the current version, an earlier node of the same lineage
+  can match instead. The latest node can lose the value the filter targets: the
+  old version copied its own vocabulary into the node, and an intervening
+  generation may already have moved the conclusion, so asking only the latest
+  node would exclude exactly the units the bump can still move. A unit stale for
+  `config` alone keeps the narrow selection, because the current version produced
+  its latest node. It is selection, never recompute: a selected unit is still recomputed
+  to the current recipe in full, a *missing* unit has no prior node and is always
+  filled, and every unit the filter leaves out stays stale for a later, wider
+  run. It exists for a version bump that can only change some conclusions — a
+  category split in two can only move the verdicts filed under the old category —
+  so the run pays for those and nothing else. The filter is run input, not
+  config: it never enters a recipe, and the run records it beside its reasons.
 - **Lineage** — the chain of versioned alternatives for one subject, connected by
-  *revises* edges. Because analysis is append-only, recomputing does not replace
+  *revises* edges. A generation drawn from a shorter session is part of it. Because analysis is append-only, recomputing does not replace
   the old conclusion; it adds a newer one beside it, and both remain navigable
   “at the same level.” This is what lets you compare how analysis changed as the
   logic improved.
@@ -395,6 +433,22 @@ path could reach would vanish the moment a run chose the other.
   nothing, so its predecessor is current again; a live head whose predecessor
   was retracted is still current. Not to be confused with the **current** unit
   status, which is about a unit's recipe, not a node's place in its lineage.
+- **Lineage repair** — the one-time pass that appends the *revises* edges a
+  graph written before supersession lacks. It writes the edges supersession
+  would have written: in each subject with more than one current node, the node
+  of the newest analyzer version revises the others, and among nodes of one
+  version the last written does. This reconstructs the write order once, from
+  `created_at`; afterwards supersession is read from the edges, as everywhere
+  else. The pass needs an analyzer's declared subjects, so it covers the
+  analyzers a run registers. A run repairs an analyzer before it writes that
+  analyzer's nodes, whichever command started it, and `prospect analyze`
+  repairs every registered analyzer before it analyses anything. Each repair is
+  recorded in `lineage_repairs` in the same transaction as its edges. An
+  analyzer not loaded on a run is repaired by the first run that loads it, so
+  an analyzer added later gets its record before its first node. The pass
+  appends edges and changes no node. The fingerprint refuses to read an
+  analyzer with nodes and no repair record, because its counts could still
+  hold two generations of one session.
 
 ### Trajectory analysis (deterministic, session-level)
 
@@ -965,7 +1019,8 @@ contain the new word have anything to compute.
 
 - **Delegation** is a call that hands work to a child agent. The child's own transcript is a separate session that records the parent.
 - **Delegation outcome** is how the host recorded the end of a delegation: **completed** (the host didn't report a failure), **failed**, **killed** (stopped before it finished), **revived** (the call resumed an earlier run), **unanswered** (no result ever arrived), or **other** (a background status the analyzer doesn't know). A background-task completion decides first, because the call itself only acknowledged the start. **Completed** never says the child's work was right.
-- **Work moved to children** is the child agents' sessions that name a session as their parent, with the messages they contain, beside the parent's own message count. It is a measure of volume, not of value. A Pi session's parent link marks a fork, which copies the parent's history, so a Pi session is never counted as a child. Pi's own subagent runs record no link to a parent session (the host joins them by project only), so a Pi parent reports zero child sessions while its delegation calls and their outcomes still count.
+- **Parent link** is a session's `parent_session` together with its `parent_kind`, which says what the link records. A **fork** (`fork`) is a pi session forked from its parent: it copies the parent's history, and the person keeps typing in it. A **child agent's session** (`child`) was started by the parent's agent, which wrote its prompts: a pi child run, whose `run-N/session.jsonl` sits under the directory named after the parent's session file, and every parent link another harness records. Sync records the kind with the link, by one rule in `src/sync/pi-naming.ts`, and a reader asks `parent_kind`, never the source, whether a link is a fork. The link always names a session row, so a host that records its parent as an id its own rows do not carry has that id resolved: a codex child's header names the parent's bare thread id, while a codex row is keyed by that thread id and its rollout file's name, because a resumed session writes a second file under the same id. The link then names the parent's rollout file that was current when the child started, meaning the latest file that started at or before it, or the earliest file when every file started after it. Sync and the migration's repair read one rule for it in `src/sync/sources/codex/parent-link.ts`, and a link that names no indexed row stays as the host recorded it, so a later pass resolves it once the parent is indexed. An analyzer whose result depends on the link puts it in each unit's source set (`src/analyze/parent-link.ts`), and a change to a link puts the session and its parents back on the plain-fill queue, so a link recorded after the analysis redraws those units on the next plain run.
+- **Work moved to children** is the child agents' sessions that name a session as their parent, with the messages they contain, beside the parent's own message count. It is a measure of volume, not of value. A fork copies the parent's history, so it is never counted as a child.
 
 ### Message questions (decision model, message-level)
 
@@ -980,6 +1035,22 @@ contain the new word have anything to compute.
 - **Prompt** is a user-role message a person typed: its message origin is `typed` and settled. Pasted blocks, quotes and harness envelopes inside it are cut, and the rest is the person's own words.
 - **Prompt kind** is the classifier's answer to the message question `prompt-kind`: **question**, **instruction**, **correction** or **other**. The classifier reads meaning, so a question without a question mark, or in a language that has none, is still a question. A prompt with no answer, or one below the configured confidence, is **unknown**.
 - **Prompt form** is a session's prompts folded into counts per kind, a length distribution, and the number of prompts that held a list, a heading, or a code block. Counts and buckets add across sessions. An undecided message is counted apart and its form isn't read, because its label is provisional.
+
+### Corpus fingerprint (an output, shareable)
+
+A fingerprint describes a body of sessions to someone who must not see them.
+
+- **Corpus fingerprint**: an output (see *Output*) that states numbers about a corpus: the sessions of chosen sources and a date range, read as of a day. It carries a schema version, the as-of day, the filter that was asked for, and the session count, and it neither writes to the graph nor runs analysis. When an analyzer has not run on enough sessions, the fingerprint withholds that section instead of filling it.
+- **Shareable value**: a value a fingerprint may contain. It is a number, a day, or a member of a fixed list such as a source, a failure class from the catalogue, a lexicon category, or a friction type. Session ids, paths, titles, project names, message text, matched words, and the ids of custom analyzers are not shareable, and the schema has no field for them.
+- **Objective and inferred figures**: an *objective* figure is counted or timed from the transcript, or found by a deterministic analyzer. An *inferred* figure rests on a language model's judgement. The fingerprint files it in its own section, so a reader treats it as an estimate. A frustration signal is inferred even though matching it is deterministic, because a model judged the word.
+- **Fingerprint contributor**: one section of the fingerprint, described the way an analyzer is described. Its definition contains a section id, whether the section is objective or inferred, and the list of measures. Its `read` returns rows of numbers and short strings. An analyzer exports its contributors from `fingerprint.ts` beside `index.ts` and lists them in `Analyzer.fingerprint`, as it lists `outputs`. A contributor that reads the session index instead of an analyzer is defined in `src/fingerprint/contributors/`. Registering one adds a section without a change to the builder.
+- **Version floor**: the first analyzer version whose nodes mean what a section reads. A section with a floor measures a session when the analyzer's latest run on it, and every current node of it, is at the floor or later. A fill run leaves a node whose inputs did not change current, so the run's version alone says nothing about the nodes. `prospect analyze --revise minor` brings such a session up to the floor.
+- **Measure**: one figure of a section. It is a distribution over fixed buckets, a total, a count of sessions, a count of distinct values, or a breakdown over lists the contributor fixed in advance. A contributor declares measures and leaves the guard to the builder. The builder applies the minimum group size to each, and the schema for the whole fingerprint is composed from the declarations, so a contributor cannot publish a value outside a number, a day, or a member of its lists. A value outside a list counts as `other`. A measure may point at its definition in the metric registry by id (`<analyzer-id>.<metric-name>`). The pointer is documentation: nothing reads it at run time and a fingerprint never prints it.
+- **Corpus count**: a measure of things that belong to the corpus and not to one session, such as the terms a model judged once for every session, or the clusters that several sessions report. It names what it counts, from a fixed list, and it may count distinct values of a field that is never printed. A breakdown of it names the corpus count its groups are shares of. The minimum group size applies to the sessions the things came from. `prospect fingerprint compare` shows a corpus count as it is, because dividing it by the sessions would state a per-session figure that does not exist.
+- **Fingerprint renderer**: a format the fingerprint can be printed in, keyed by id (`json` by default, `csv`), the way an analyzer's outputs are keyed. A renderer is handed the finished fingerprint, after the guard and the schema check, and returns text. It has no database access, so a new format cannot widen what is shared.
+- **Minimum group size**: the fewest sessions any published figure may rest on (5). A histogram bucket under it merges into its smaller neighbour. A breakdown group under it folds into `other`, which is published only when `other` reaches the minimum too. A total or a count of sessions that rests on 1 to 4 sessions is withheld, and so is a section built on fewer than 5 sessions. Merging buckets, instead of hiding one, stops a reader from recovering a small count by subtracting from the total. The session count is the exception: the fingerprint states it whatever its size. Only the built-in analyzers contribute by default, because a locally authored analyzer picks its own ids and shapes and nothing about it has been reviewed as shareable.
+
+A known leak is accepted. A source or a group under the minimum is dropped from its breakdown, so a reader who subtracts the listed groups from the session count learns how many sessions were dropped, though not what they were. Nicolas decided on 2026-10-31 to keep it. The count of dropped sessions says nothing about their content, and the alternatives (adding the remainder to the largest group, or withholding the whole breakdown) would distort the larger groups or hide figures that are safe to share.
 
 ### Language-model access
 
@@ -1029,8 +1100,8 @@ definitions.
 - **Capture era**: the span of sessions indexed while the sync layer stored a
   named field. A field added later is unknown in earlier sessions until they are
   synced again, and unknown never reads as zero. The call id, the stop reason,
-  the billed cost, the recorded model, and the tool inventory each started a
-  capture era.
+  the billed cost, the recorded model, the tool inventory, and the provider
+  message id each started a capture era.
 - **Series break**: a point where a metric changes meaning or population: a new
   analyzer version, a new resolved model, a new capture era, or a change of
   harness. A comparison across a series break compares two measurements, not one
@@ -1180,8 +1251,10 @@ definitions.
   are genuinely inputs, editing/adding/removing a smooth session in a repo changes
   the `sourceSetHash` of every friction session's overview in that same `cwd` — so
   those overviews re-identify as `missing` (a fresh recipe over a new source set),
-  not as `stale`/`revises` of the old one, and are recomputed with an LLM call on
-  the next run. Selection is capped at `maxContrastSiblings` (default 3) ranked by
+  not as `stale`, and are recomputed with an LLM call on the next run. Their
+  subject is still the session, so each new overview revises the session's
+  previous one (see **Supersession**), and the session keeps one current
+  overview. Selection is capped at `maxContrastSiblings` (default 3) ranked by
   pair count, so a new, more substantial smooth sibling can also *swap* which three
   are chosen, reshuffling identities across the repo. This is correct — the nodes'
   inputs really did change — but it is churny when `crossSessionContrast` is on by
@@ -1378,10 +1451,21 @@ conclusions coexist as navigable alternatives, giving you both economy (don't
 redo good work) and the ability to audit how conclusions evolved — without ever
 losing the earlier ones.
 
+Lineage follows the subject, not the source set. A session keeps growing after
+its first analysis, and a session-level unit that reads every message gets a new
+source set with each new message. Keyed on the source set, the node drawn from
+the whole session had no predecessor, so the node drawn from the shorter session
+stayed current beside it, and every aggregate counted that session once per run
+that saw it grow. Keyed on the subject, the new node revises the old one, and the
+current generation holds one node per subject.
+
 ### Dependency-scoped visibility
 
 An analyzer can read the conversation and its own past output, plus the output of
-the analyzers it explicitly declares as dependencies — and nothing else.
+the analyzers it explicitly declares as dependencies — and nothing else. A
+dependency read returns that dependency's current generation: a node that a live
+node revises is lineage, and a consumer that read it would count one conclusion
+twice.
 Attempting to read undeclared analysis is treated as an error, not quietly
 allowed. The reason is to keep the analysis pipeline a clear, declared dependency
 graph: composition stays predictable, ordering can be derived, and no analyzer
@@ -1639,6 +1723,8 @@ wrong.
   new nodes.
 - Improving an analyzer means a new version and new nodes; existing nodes for the
   old version remain and stay reachable through lineage.
+- A node a run writes revises the current nodes of its subject, so each subject
+  has at most one current node, unless its plan leaves the subject ambiguous.
 - An analyzer reads only the conversation, its own nodes, and the nodes of its
   declared dependencies. A corpus-scoped analyzer may read those dependency nodes
   across every session, but never a dependency it did not declare.

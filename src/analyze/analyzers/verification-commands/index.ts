@@ -53,6 +53,7 @@ import { decisionIdentity } from "../../decision-model.js";
 import { DEFAULT_STALE_VERIFICATION_CONFIG } from "../stale-verification/config.js";
 import { commandSegments, editCallTimes, normaliseCommand, shellCalls } from "../stale-verification/command-vocabulary.js";
 import { DEFAULT_VERIFICATION_COMMANDS_CONFIG, type VerificationCommandsConfig } from "./config.js";
+import { verificationCommandsFingerprint } from "./fingerprint.js";
 import { redactCommandLine } from "./redact.js";
 import {
 	VERIFICATION_DECISION_QUESTIONS,
@@ -102,7 +103,11 @@ export const VERIFICATION_COMMANDS_DEF: AnalyzerDef = {
 export const VERIFICATION_COMMANDS_VERSION: AnalyzerVersion = {
 	analyzerId: VERIFICATION_COMMANDS_DEF.id,
 	major: 1,
-	minor: 0,
+	// 1.1: each command is its own subject. The lineage repair (#419) ran once per
+	// analyzer, and on an index where it ran before 1.1 it linked a session's verdicts
+	// under one subject, so only one stayed current. It reads current nodes only and
+	// cannot undo that, so `--revise minor` redraws each verdict under its command.
+	minor: 1,
 	implementationKind: "in_process_llm",
 	codeRef: "src/analyze/analyzers/verification-commands/index.ts",
 };
@@ -212,9 +217,11 @@ export function nominateCommands(messages: readonly MessageRow[], config: Verifi
 }
 
 export const verificationCommandsAnalyzer: Analyzer = {
+	subjectOfNode: (content) => (typeof content["command"] === "string" ? content["command"] : undefined),
 	def: VERIFICATION_COMMANDS_DEF,
 	version: VERIFICATION_COMMANDS_VERSION,
 	prompts: {} as Record<string, PromptVersion>,
+	fingerprint: [verificationCommandsFingerprint],
 	defaultConfig: {
 		id: "",
 		analyzerId: VERIFICATION_COMMANDS_DEF.id,
@@ -243,25 +250,28 @@ export const verificationCommandsAnalyzer: Analyzer = {
 		const candidates = nominateCommands(ctx.messages, config);
 		if (candidates.length === 0) return [];
 
-		return candidates.map((candidate): AnalysisUnit => {
-			// The subject is the command itself, so the unit has the same identity
-			// in every session that ran it. That is what makes the graph the
-			// corpus-wide cache: the first session to run a command pays for the
-			// verdict, and every later session finds the unit `current`.
-			//
-			// The source set names the command alone, so the node's content must
-			// too. A session-specific number here would make the same command
-			// produce two different outputs, one per session, and the corpus-wide
-			// cache would stop reproducing on another machine.
-			const sources: SourceRef[] = [{ kind: "term", id: candidate.command }];
-			return {
+		// The unit's identity is the command the model judges: the redacted line
+		// the node stores. Two lines that differ only in a secret are one unit,
+		// so the first session to run either pays for one verdict and every later
+		// session finds it current. Keeping the raw line as the key would make
+		// them two units under one subject, and lineage would let each generation
+		// replace the other, so one would be re-judged on every run.
+		const units = new Map<string, AnalysisUnit>();
+		for (const candidate of candidates) {
+			const subject = redactCommandLine(candidate.command);
+			if (units.has(subject)) continue;
+			const sources: SourceRef[] = [{ kind: "term", id: subject }];
+			units.set(subject, {
 				sources,
 				sourceSetHash: computeSourceSetHash(sources),
 				anchorKind: "session",
 				anchorRef: ctx.sessionId,
+				// One verdict per command: the command is the subject, in the redacted form the node holds.
+				subject,
 				meta: { command: candidate.command } as unknown as Record<string, unknown>,
-			};
-		});
+			});
+		}
+		return [...units.values()];
 	},
 
 	async analyze(unit: AnalysisUnit, ctx: AnalyzerRunContext): Promise<AnalysisResult> {

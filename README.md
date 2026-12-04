@@ -10,50 +10,36 @@ pi-prospector is a Pi **extension**: it adds slash commands and a `prospect` too
 
 ## How it works
 
-```
-Pi sessions (~/.pi/agent/sessions/)
-Claude sessions (~/.claude/projects/)
-Codex rollouts (~/.codex/sessions/YYYY/MM/DD/)
-OpenCode sessions (~/.local/share/opencode/opencode.db)
-Cline sessions (~/.cline/data/sessions/)
-        │
-        ▼
-┌──────────────────────┐
-│  /prospect-sync      │  ← Incremental, no LLM. Only new lines are parsed.
-│  (fast, cheap)       │    Detects forks; shared message trees stored once.
-└────────┬─────────────┘
-         │
-         ▼
-┌──────────────────────┐
-│  prospector.db       │  ← Sessions, messages (+FTS), the analysis graph,
-│  (SQLite + FTS5)     │    and proposals.
-└────────┬─────────────┘
-         │
-         ▼
-┌──────────────────────┐
-│  /prospect-analyze   │  ← Builds the analysis graph incrementally:
-│                      │
-│  turn-pair-core      │    1. Score every turn pair — deterministic.
-│     │     │          │
-│     ▼     ▼          │    2. turn-pair-llm classifies high-signal turns
-│ turn-pair-  tool-    │       (cheap LLM); tool-trajectory finds tool-call
-│   llm    trajectory  │       loops & oscillation (deterministic).
-│     │     │          │
-│     ▼     ▼          │
-│  session-overview    │    3. Synthesise → materialise ranked proposals.
-└────────┬─────────────┘
-         │
-         ▼
-┌──────────────────────┐
-│  proposals table     │  ← status: open / applied / rejected / duplicate.
-│  in prospector.db    │    Each links back to the node that justifies it.
-└────────┬─────────────┘
-         │
-         ▼
-┌──────────────────────┐
-│  Pi tool: prospect   │  ← Your agent lists proposals, accepts or rejects
-│  /prospect-* commands│    them, requests syncs, checks stats.
-└──────────────────────┘
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+flowchart TD
+  SRC["Transcripts on disk<br/>Pi sessions ~/.pi/agent/sessions/<br/>Claude sessions ~/.claude/projects/<br/>Codex rollouts ~/.codex/sessions/YYYY/MM/DD/<br/>OpenCode sessions ~/.local/share/opencode/opencode.db<br/>Cline sessions ~/.cline/data/sessions/"]
+
+  SYNC["/prospect-sync<br/>incremental, fast and cheap, no LLM<br/>only new lines are parsed<br/>detects forks; shared message trees stored once"]
+
+  DB[("prospector.db<br/>SQLite + FTS5<br/>sessions, messages (+FTS), the analysis graph, and proposals")]
+
+  subgraph analyze ["/prospect-analyze — builds the analysis graph incrementally"]
+    direction TB
+    TPC["1. turn-pair-core<br/>scores every turn pair — deterministic"]
+    TPL["2. turn-pair-llm<br/>classifies high-signal turns — cheap LLM"]
+    TT["2. tool-trajectory<br/>finds tool-call loops and oscillation — deterministic"]
+    SO["3. session-overview<br/>synthesises, then materialises ranked proposals"]
+    TPC --> TPL
+    TPC --> TT
+    TPL --> SO
+    TT --> SO
+  end
+
+  PROPS[("proposals table in prospector.db<br/>status: open / applied / rejected / duplicate<br/>each links back to the node that justifies it")]
+
+  TOOL["Pi tool: prospect<br/>/prospect-* commands<br/>lists proposals, accepts or rejects them, requests syncs, checks stats"]
+
+  SRC --> SYNC
+  SYNC --> DB
+  DB --> analyze
+  analyze --> PROPS
+  PROPS --> TOOL
 ```
 
 The analysis graph is **append-only and incremental**. Each node records the exact *recipe* that produced it (which analyzer, at which version, under which config, over which inputs), so re-running analysis recomputes only what is genuinely out of date and never repeats expensive LLM work that is still current. See [`DESIGN.md`](./DESIGN.md) for the full model.
@@ -480,10 +466,16 @@ Index session files into the database. No LLM is called. Fast and cheap.
 - Detects sessions that forked from another via the `parentSession` header — shared message trees are stored once, not duplicated
 - Tracks a cursor per session file (`{session_id, last_line, last_modified}`) and re-indexes a file only when its modification time changes
 
+- Beside each message it stores what no column holds (the line it came from, the order and boundaries of its content blocks, record fields the parser drops, usage beyond four counts), in `message_extras`. Every source record that is not a message, and a child agent's `agent-<id>.meta.json`, goes in `session_events`. A value over 256 characters of JSON is stored as its size and SHA-256 only. See [`/prospect-export-session`](#prospect-export-session)
+
+A Claude Code, Pi or Pi subagent file is imported in batches (5,000 lines or 16 MB), each in its own transaction that also advances the file's cursor. Memory does not grow with the file. A file that fails partway keeps the batches it wrote and resumes from its cursor on the next sync. If the heap passes 70% of its limit, the file stops with the class `heap-budget` and resumes the same way. A source that reads a whole file at once (Codex, Cline, OpenCode) skips one past 1 GiB with the class `file-too-large-for-adapter`.
+
 Run it as often as you like. It's idempotent and incremental.
 
 - `--project NAME` — scope the sync to one **project** (derived from the session directory name). On a fresh install with hundreds of sessions across many repos, this is the escape hatch that syncs only the project you care about instead of paying for every session on disk.
 - `--source pi|claude|codex|opencode|cline` — restrict the sync to one coding harness.
+- `--verbose` — log every file as it starts and finishes. Files over 64 MB are always logged, so a long run names the file it is reading.
+- `--reread` — read every file again (a file too large for one string is read as a stream of lines, and a file with one line past 256 million characters is skipped as a `line-too-large` error; the summary lists, per source, files visited (examined, whether or not they failed), messages added, session rows changed, extras and events added, rebuilt files skipped and errors by class), including ones already indexed. A session synced before the extras tables existed gains its extras and events this way. Messages already stored keep their rows, so nothing else changes. An unchanged file is otherwise skipped, so a plain sync never backfills.
 
 The `prospect` tool's `sync` action exposes the same two scope options as `project` and `source` params.
 
@@ -687,6 +679,18 @@ operations are available as tool actions (`prospect mute|unmute|mutes`) and as
 `--prospect "mute|unmute|mutes"`, so the reviewing agent can perform the mute
 after operator feedback.
 
+<a id="prospect-export-session"></a>
+
+### `/prospect-export-session --session <id> | --all-missing [--out DIR]`
+
+Rebuild a Claude Code transcript from the database, best effort. Claude Code deletes transcripts after its retention period (30 days by default), and after that the index is the only copy.
+
+- Each message comes from its stored columns (text, thinking, tool calls and results, ids, model, token counts) plus its row in `message_extras`, which says where each content block starts and ends, what the record's other fields were, and the usage fields beyond four counts. Records that are not messages come back from `session_events`. A message synced before the extras existed is rebuilt from its columns alone, with the inferences listed in the report.
+- The file lands in the output directory (`--out`) at its original path relative to the sessions root, with a child agent's `.meta.json` beside it. Every rebuilt record carries `"restoredFrom": "pi-prospector"`, and a `<session>.restore.json` says per session how many messages came from extras and how many from the columns alone, how many values were stored as size and hash only (an image, a large attachment, a signature: not restorable), and what no export gives back.
+- A rebuilt file is marked in two ways: every record carries a top-level `restoredFrom` field, and a `<session>.restore.json` report sits beside it. The sync recognises either. It still inserts a message the index lacks, but reads no extras, no events, no session field and no cursor from a rebuild, and the summary counts it as a rebuilt file skipped.
+- Copying the rebuilt file back into the sessions root changes no row: its modification time is set just below the stored one, so the sync skips it, and a forced re-read inserts nothing new because every table inserts with `INSERT OR IGNORE`.
+- `--all-missing` exports every Claude Code session whose file is gone. `--out DIR` defaults to a sibling of the sessions root, `~/.claude/projects-restored`, which nothing scans. The export never replaces an existing file, even one that appears while it runs.
+
 ### `/prospect-verify`
 
 Recompute every analysis node's output key from its stored content and confirm it matches what is recorded. Because identities are content-addressed, any mismatch reveals out-of-band tampering or corruption of the database. Pure read; reports `ok` or lists the mismatching nodes. See [Verification](#design) in `DESIGN.md`.
@@ -710,6 +714,21 @@ With reports on, pi-prospector sends one report a day to a [usage-tracker](https
 
 The setting lives in `~/.pi/agent/prospector-telemetry.json`. [`telemetry/tracker.config.json`](telemetry/tracker.config.json) lists every value the tracker accepts from pi-prospector.
 
+### `/prospect-fingerprint [--source a,b] [--from DAY] [--to DAY] [--as-of DAY] [--format json|csv] [--out FILE]`
+
+Print a fingerprint of your sessions as JSON. It covers how long and how often you work, what a session looks like, and what the analysis graph found, and it leaves out the content. The design makes it safe to share. Every value is a number, a date, or a member of a fixed list, so it has no place for conversation text, paths, titles, project names, session ids, or custom analyzer ids.
+
+- `--source` takes one or more of `pi`, `claude`, `codex`, `opencode`, `cline` (comma-separated or repeated). `--from` and `--to` are session start days, both inclusive. Leave all three out to take every session.
+- `--as-of` reads the sessions and the analysis graph as they stood on that day (a date or an ISO timestamp or a duration such as `7d`). The default is now.
+- The output has a schema version, the as-of date, the filter, and the session count. Under `objective` are figures counted or timed from the transcript, or found by a deterministic analyzer: active time and session duration, prompts and tool calls per session, sub-agents, and failures by class. Under `inferred` are figures a language model judged: frustration signals the person typed, and the friction type and sentiment of the turns the classifier read. Read those as estimates.
+- Frustration counts only sessions whose latest `turn-frustration` run is 1.10 or later, because earlier versions did not record which words the person typed. A session still carrying a hit from an earlier version is left out too. When fewer than 5 sessions remain, the section reads `withheld`, so an old corpus never reports 0 signals. Run `/prospect-analyze --analyzer turn-frustration --revise minor` to bring it up to date.
+- Some sections from the planning and shape analyzers count only sessions whose latest run, and every current node, comes from a recent enough version: `revive-chains`, `uncompleted-leads`, `compression-checklist` and `session-ending` need 1.1, and `friction-accumulation` needs 1.3. A fill run does not replace an older node whose inputs did not change, so run `/prospect-analyze --revise minor` to bring older sessions up to date. The activity-windows section splits active minutes into four six-hour parts of the local day, on the clock of the machine that builds the fingerprint.
+- No figure rests on fewer than 5 sessions. A histogram bucket under 5 merges into its smaller neighbour. A group under 5 folds into `other` (dropped if `other` is also under 5). When an analyzer ran on fewer than 5 sessions, its section reads `withheld`.
+- Some figures count things that belong to the whole corpus: the words judged for the frustration lexicon, the commands judged for verification, the proposals checked against your instruction files, the regressions counted by cause, and the clusters of repeated prompts and calls. They are counts, with shares by category, verdict, status, or language code from a fixed list. The words, commands, rules, and prompts themselves are never in the output. `compare` shows these counts as they are and does not divide them by sessions.
+- `--format` picks the renderer: `json` (the default) or `csv`, one `metric,value` row per figure.
+- It reads only. It opens the database read-only and never upgrades its schema. When the index is missing or older than the installed pi-prospector, it stops and tells you to run `prospect sync`. It never runs analysis, so run `/prospect-analyze` first to fill the sections that depend on the graph. The standalone `prospect fingerprint` doesn't ask the usage-report question or send a report, because both write to disk.
+- Each section comes from a contributor that an analyzer registers in `Analyzer.fingerprint`, so a new analyzer adds a section without a change to the builder. `DESIGN.md` defines the contributor and renderer extension points.
+
 ## Pi tool: `prospect`
 
 When installed, pi-prospector registers a `prospect` tool the Pi coding agent can call during a session:
@@ -722,6 +741,7 @@ When installed, pi-prospector registers a `prospect` tool the Pi coding agent ca
 | `accept` | Mark a proposal as applied; optional `rationale`, `disposition` (planned/done/done_differently), `actual_change` record a durable decision |
 | `reject` | Mark a proposal as rejected; optional `rationale` records a durable decision |
 | `remediate` | Accept many proposals (`proposal_ids`) at once under ONE shared remediation (`description`) instead of N duplicated rationales |
+| `fingerprint` | Return the shareable corpus fingerprint as JSON; optional `source` (comma-separated), `from`, `to`, `as_of`, and `format` (`json` or `csv`) |
 
 This lets you say things like "show me open proposals" or "sync my sessions and check stats" directly in a Pi conversation. (Analysis itself runs through `/prospect-analyze`, not the tool, because it can be long-running and cost money.)
 
@@ -785,6 +805,8 @@ Create `~/.pi/agent/prospector.json` (all fields optional):
 | `defaultAnalyzers` | every registered analyzer | The analyzers `/prospect-analyze` runs when you don't pass `--analyzer`. |
 | `disabledAnalyzers` | `[]` | Analyzers to take out of that default set, for example one you want to try on a few sessions before running it everywhere. |
 | `lexicon` | `{ "mode": "model" }` | Your own frustration dictionary, and whether lexicon hits come from the learned lexicon, the dictionary, or both. See [Your own frustration dictionary](#your-own-frustration-dictionary). |
+| `roots` | one per harness, on this machine | Where sessions come from, when more than one machine writes them. Each entry names a `source`, a `host` and a `root`; every session keeps the host of the root it came from. A list replaces the defaults entirely, so a harness it does not name is not indexed. |
+| `syncHook` | none | A command run before every sync, through the shell, with `timeoutMs` (default two minutes). A machine whose sessions arrive by git points this at its refresh, so a sync started from the UI sees what another computer pushed. A hook that fails is reported in the sync summary and the sync still indexes what is on disk. |
 
 Analyzers ask for a **tier**, not a model, so you tune cost vs. quality in one place. The resolved model is part of a node's identity: change the mapping and the affected nodes become stale (reason `config`), recomputed when you next run `--revise config`. Any model Pi supports works. The deterministic `turn-pair-core` layer needs no model.
 
