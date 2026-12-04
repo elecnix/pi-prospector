@@ -201,6 +201,13 @@ export const MessageRow = Type.Object({
 	stop_reason: Type.Union([Type.String(), Type.Null()]),
 	/** Why the generation failed, verbatim from the host, or null when it did not. */
 	error_message: Type.Union([Type.String(), Type.Null()]),
+	/**
+	 * The provider's id for the response this row belongs to, or null when the
+	 * host recorded none. Claude Code writes one response's tool calls as
+	 * several rows that share this id, so it is what joins them into one step.
+	 * Optional because a row built by hand outside the database may leave it out.
+	 */
+	provider_message_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 });
 export type MessageRow = Static<typeof MessageRow>;
 

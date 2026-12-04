@@ -108,6 +108,7 @@ export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
 	"similarity-cluster": POOLED_CLUSTERS,
 	"verification-commands": INPUT_TO_STALE_VERIFICATION,
 	"friction-accumulation": NOT_YET_DECIDED,
+	"tool-batching": NOT_YET_DECIDED,
 	// It reads only rule-shaped proposals still open, so accepting or rejecting proposals changes its counts.
 	// Its other fields are instruction-file paths and quotes.
 	"rule-restatement": PROPOSAL_QUEUE,
