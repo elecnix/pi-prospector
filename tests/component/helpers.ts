@@ -156,13 +156,15 @@ export interface TestMessage {
 	usage?: Record<string, unknown>;
 	/** The message's ISO timestamp; defaults to a synthetic one derived from the helper's insert counter. */
 	timestamp?: string;
+	/** The provider's response id; Claude Code rows of one response share it. */
+	providerMessageId?: string | null;
 }
 
 /** Insert messages for a session in order, returning the inserted ids. */
 export async function insertMessages(db: AsyncDatabase, sessionId: string, messages: TestMessage[]): Promise<string[]> {
 	const stmt = db.prepare(
-		"INSERT INTO messages (id, session_id, source, parent_id, timestamp, role, content_text, content_thinking, tool_calls, tool_results, model, cost_usd, stop_reason, error_message, usage) " +
-			"VALUES (?, ?, 'pi', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO messages (id, session_id, source, parent_id, timestamp, role, content_text, content_thinking, tool_calls, tool_results, model, cost_usd, stop_reason, error_message, usage, provider_message_id) " +
+			"VALUES (?, ?, 'pi', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 	);
 	const ids: string[] = [];
 	let parent: string | null = null;
@@ -183,6 +185,7 @@ export async function insertMessages(db: AsyncDatabase, sessionId: string, messa
 			m.stopReason ?? null,
 			m.errorMessage ?? null,
 			m.usage ? JSON.stringify(m.usage) : null,
+			m.providerMessageId ?? null,
 		);
 		ids.push(id);
 		parent = id;

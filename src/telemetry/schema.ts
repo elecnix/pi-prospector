@@ -58,6 +58,7 @@ export const KNOWN_ANALYZER_IDS = [
 	"similarity-cluster",
 	"friction-accumulation",
 	"tool-inventory-tax",
+	"tool-batching",
 	"context-economy",
 	"cache-economy",
 	"routing-opportunity",

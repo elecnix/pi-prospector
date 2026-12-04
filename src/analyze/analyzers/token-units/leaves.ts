@@ -47,6 +47,15 @@ export interface BuildLeavesOptions {
 	classNodes: readonly AnalysisNodeRow[];
 	/** Keep only requests that started on this local day. Omit for everything. */
 	day?: string;
+	/**
+	 * Keep only requests that started at or after this ISO instant, and before
+	 * {@link until}. The friction report counts "since the previous report",
+	 * which is a rolling window that crosses midnight, so a local day is the
+	 * wrong filter for it.
+	 */
+	since?: string;
+	/** Exclusive upper bound, as an ISO instant. */
+	until?: string;
 	/** Include the opening line of each request. */
 	previews?: boolean;
 }
@@ -59,8 +68,21 @@ export interface BuildLeavesResult {
 	unclassifiedMite: number;
 	truncatedRequests: number;
 	coverage: { assistantRows: number; callsWithoutUsage: number; rowsWithoutKey: number };
-	/** Days present in the data, ascending — for a report that names its range. */
+	/**
+	 * Spend on every local day the corpus has any for, ascending, whatever
+	 * window the leaves were kept to — the history a reader takes a median over.
+	 * A windowed report would otherwise have no baseline to compare against.
+	 */
+	daily: DailySpend[];
+	/** The days the returned leaves cover, ascending — for a report that names its range. */
 	days: string[];
+}
+
+/** One local day's spend, for the baseline a window is read against. */
+export interface DailySpend {
+	day: string;
+	mite: number;
+	calls: number;
 }
 
 interface SessionRow {
@@ -179,7 +201,26 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 	const leaves: Leaf[] = [];
 	const totals = emptyTotals();
 	const coverage = { assistantRows: 0, callsWithoutUsage: 0, rowsWithoutKey: 0 };
+	const dayMite = new Map<string, { mite: number; calls: number }>();
+	// The range the leaves cover, which a window narrows; `dayMite` stays the
+	// whole corpus because it is the baseline a window is read against.
 	const daysSeen = new Set<string>();
+	const sinceMs = opts.since ? Date.parse(opts.since) : null;
+	const untilMs = opts.until ? Date.parse(opts.until) : null;
+	if (sinceMs !== null && Number.isNaN(sinceMs)) throw new Error(`since is not a date: '${opts.since}'`);
+	if (untilMs !== null && Number.isNaN(untilMs)) throw new Error(`until is not a date: '${opts.until}'`);
+	/** Is this segment inside the requested window? A day and an instant window never mix. */
+	const inWindow = (startedAt: string | null, day: string | null): boolean => {
+		if (opts.day) return day === opts.day;
+		if (sinceMs === null && untilMs === null) return true;
+		const at = startedAt ? Date.parse(startedAt) : Number.NaN;
+		// A request whose start is unrecorded cannot be placed in a window; it is
+		// kept only when no window was asked for, which the line above handles.
+		if (Number.isNaN(at)) return false;
+		if (sinceMs !== null && at < sinceMs) return false;
+		if (untilMs !== null && at >= untilMs) return false;
+		return true;
+	};
 	let sessionsWithSpend = 0;
 	let classifiedSessions = 0;
 	let unclassifiedMite = 0;
@@ -200,7 +241,15 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 		for (const seg of priced.segments ?? []) {
 			if (seg.totals.calls === 0) continue;
 			const day = localDayOf(seg.started_at);
-			if (opts.day && day !== opts.day) continue;
+			// The daily history is the baseline the window is read against, so it
+			// is folded before the window filter can drop the segment.
+			if (day) {
+				const acc = dayMite.get(day) ?? { mite: 0, calls: 0 };
+				acc.mite += seg.totals.mite;
+				acc.calls += seg.totals.calls;
+				dayMite.set(day, acc);
+			}
+			if (!inWindow(seg.started_at, day)) continue;
 
 			sessionHadSpend = true;
 			if (day) daysSeen.add(day);
@@ -253,6 +302,7 @@ export async function buildLeaves(opts: BuildLeavesOptions): Promise<BuildLeaves
 		unclassifiedMite,
 		truncatedRequests,
 		coverage,
+		daily: [...dayMite.entries()].map(([day, v]) => ({ day, mite: v.mite, calls: v.calls })).sort((a, b) => a.day.localeCompare(b.day)),
 		days: [...daysSeen].sort(),
 	};
 }
