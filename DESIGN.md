@@ -114,6 +114,16 @@ roughly the order concepts build on one another.
 - **Tool call** — a single invocation of a tool by the agent within a step,
   carrying a name and arguments. Tool calls are the finest-grained unit of
   agent action; their sequence within a session is the **tool-call trajectory**.
+- **Step batch** — the tool calls one step issued. Its size is how many calls
+  the model asked for in one response. Claude Code writes one response as
+  several rows that share a provider message id, so the step comes from that
+  id and not from the row. The host may still run the calls one after another.
+  The provider message id started a capture era: a Claude Code row synced
+  before it was stored is a step of its own, and its batch size is unknown.
+- **Shell statement** — one command a shell call runs, separated from the next
+  by `&&`, `||`, `;`, a background `&`, or a newline. A pipeline is one
+  statement that runs several programs. Packing statements into one shell call
+  is the other way an agent batches work, beside a step batch.
 - **Normalized arguments** — a canonical, comparison-ready representation of a
   tool call's arguments. For `bash` calls the `command` string is the normalized
   form (with known-flag prefixes stripped of values); for structured tools the
@@ -1009,7 +1019,8 @@ contain the new word have anything to compute.
 
 - **Delegation** is a call that hands work to a child agent. The child's own transcript is a separate session that records the parent.
 - **Delegation outcome** is how the host recorded the end of a delegation: **completed** (the host didn't report a failure), **failed**, **killed** (stopped before it finished), **revived** (the call resumed an earlier run), **unanswered** (no result ever arrived), or **other** (a background status the analyzer doesn't know). A background-task completion decides first, because the call itself only acknowledged the start. **Completed** never says the child's work was right.
-- **Work moved to children** is the child agents' sessions that name a session as their parent, with the messages they contain, beside the parent's own message count. It is a measure of volume, not of value. A Pi session's parent link marks a fork, which copies the parent's history, so a Pi session is never counted as a child. Pi's own subagent runs record no link to a parent session (the host joins them by project only), so a Pi parent reports zero child sessions while its delegation calls and their outcomes still count.
+- **Parent link** is a session's `parent_session` together with its `parent_kind`, which says what the link records. A **fork** (`fork`) is a pi session forked from its parent: it copies the parent's history, and the person keeps typing in it. A **child agent's session** (`child`) was started by the parent's agent, which wrote its prompts: a pi child run, whose `run-N/session.jsonl` sits under the directory named after the parent's session file, and every parent link another harness records. Sync records the kind with the link, by one rule in `src/sync/pi-naming.ts`, and a reader asks `parent_kind`, never the source, whether a link is a fork. The link always names a session row, so a host that records its parent as an id its own rows do not carry has that id resolved: a codex child's header names the parent's bare thread id, while a codex row is keyed by that thread id and its rollout file's name, because a resumed session writes a second file under the same id. The link then names the parent's rollout file that was current when the child started, meaning the latest file that started at or before it, or the earliest file when every file started after it. Sync and the migration's repair read one rule for it in `src/sync/sources/codex/parent-link.ts`, and a link that names no indexed row stays as the host recorded it, so a later pass resolves it once the parent is indexed. An analyzer whose result depends on the link puts it in each unit's source set (`src/analyze/parent-link.ts`), and a change to a link puts the session and its parents back on the plain-fill queue, so a link recorded after the analysis redraws those units on the next plain run.
+- **Work moved to children** is the child agents' sessions that name a session as their parent, with the messages they contain, beside the parent's own message count. It is a measure of volume, not of value. A fork copies the parent's history, so it is never counted as a child.
 
 ### Message questions (decision model, message-level)
 
@@ -1088,8 +1099,8 @@ definitions.
 - **Capture era**: the span of sessions indexed while the sync layer stored a
   named field. A field added later is unknown in earlier sessions until they are
   synced again, and unknown never reads as zero. The call id, the stop reason,
-  the billed cost, the recorded model, and the tool inventory each started a
-  capture era.
+  the billed cost, the recorded model, the tool inventory, and the provider
+  message id each started a capture era.
 - **Series break**: a point where a metric changes meaning or population: a new
   analyzer version, a new resolved model, a new capture era, or a change of
   harness. A comparison across a series break compares two measurements, not one
