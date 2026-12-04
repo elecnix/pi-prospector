@@ -54,8 +54,13 @@ describe("concurrent migrations of one database", () => {
 		try {
 			const file = path.join(root, "existing.db");
 			const first = openAsyncDatabase(file);
-			await migrate(first);
-			await first.close();
+			// A migration that rejects must still close its connection: the worker keeps
+			// the process alive, so a leak here hangs the run instead of reporting the error.
+			try {
+				await migrate(first);
+			} finally {
+				await first.close();
+			}
 			for (let round = 0; round < ROUNDS; round++) {
 				assert.deepEqual(failures(await migrateTogether(file, OPENERS)), [], `round ${round}`);
 			}

@@ -182,8 +182,14 @@ describe("AsyncDatabase worker bridge", () => {
 				// A reader is never blocked in WAL mode, and a second writer waits for the lock.
 				assert.deepEqual(await reader.prepare("SELECT COUNT(*) AS n FROM t").get(), { n: 0 });
 				const waiting = second.prepare("INSERT INTO t (id) VALUES (2)").run();
-				assert.equal(await settlesWithin(waiting, PROBE_MS), false, "the second writer finished while the first held the write lock");
-				release();
+				// Release even when the probe fails: the writer's body is parked on `held`, and
+				// its connection's close queues behind that transaction, so a skipped release
+				// hangs the run instead of reporting the failure.
+				try {
+					assert.equal(await settlesWithin(waiting, PROBE_MS), false, "the second writer finished while the first held the write lock");
+				} finally {
+					release();
+				}
 				await tx;
 				assert.equal((await waiting).changes, 1);
 			} finally {
@@ -221,9 +227,14 @@ describe("AsyncDatabase worker bridge", () => {
 				bodyStarted();
 				await second.prepare("INSERT INTO t (id) VALUES (2)").run();
 			}, { immediate: true })();
-			// BEGIN IMMEDIATE waits on the held lock, so the body cannot start.
-			assert.equal(await settlesWithin(started, PROBE_MS), false, "the body ran while another connection held the write lock");
-			release();
+			// BEGIN IMMEDIATE waits on the held lock, so the body cannot start. Release in a
+			// finally: a skipped release leaves the first transaction parked, and the
+			// connections below then wait on it forever instead of failing the test.
+			try {
+				assert.equal(await settlesWithin(started, PROBE_MS), false, "the body ran while another connection held the write lock");
+			} finally {
+				release();
+			}
 			await firstTx;
 			await secondTx;
 			assert.deepEqual(await first.prepare("SELECT id FROM t ORDER BY id").all(), [{ id: 1 }, { id: 2 }]);
@@ -262,8 +273,11 @@ describe("AsyncDatabase worker bridge", () => {
 				bodyStarted();
 				await second.prepare("INSERT INTO t (id) VALUES (2)").run();
 			})();
-			assert.equal(await settlesWithin(started, PROBE_MS), true, "the probe window is too short to see a body run");
-			release();
+			try {
+				assert.equal(await settlesWithin(started, PROBE_MS), true, "the probe window is too short to see a body run");
+			} finally {
+				release();
+			}
 			await firstTx;
 			await secondTx;
 			assert.deepEqual(await first.prepare("SELECT id FROM t ORDER BY id").all(), [{ id: 1 }, { id: 2 }]);
