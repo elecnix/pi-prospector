@@ -89,21 +89,8 @@ export const EXCLUSION_REASONS: readonly string[] = [
  * contributor in the same pull request.
  */
 export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
-	"decode-collapse": SELF_CALIBRATED,
-	// It nominates the person's own words for the lexicon to judge; the words never leave the machine.
-	"lexicon-candidates": INPUT_TO_FRUSTRATION_LEXICON,
-	// It learns a per-person word list. turn-frustration publishes the categories of the hits, never the words.
-	"frustration-lexicon": INPUT_TO_TURN_FRUSTRATION,
-	// Its answers reach the fingerprint as prompt-form's `promptKind` section.
-	"message-answers": INPUT_TO_PROMPT_FORM,
-	// A session's node clusters the items of its repository's sibling sessions too, so the same cluster repeats
-	// in every sibling's node and a session can carry a cluster none of its own messages belong to.
-	"similarity-cluster": POOLED_CLUSTERS,
-	"verification-commands": INPUT_TO_STALE_VERIFICATION,
 	"tool-batching": NOT_YET_DECIDED,
 	// It reads only rule-shaped proposals still open, so accepting or rejecting proposals changes its counts.
-	// Its other fields are instruction-file paths and quotes.
-	"rule-restatement": PROPOSAL_QUEUE,
 	"request-classes": MODEL_NAMED_CLASSES,
 	"secret-leak": SECRET_SCANNER,
 	"gitleaks": SECRET_SCANNER,
@@ -115,5 +102,4 @@ export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
 	"piicatcher": SECRET_SCANNER,
 	"dataprofiler": SECRET_SCANNER,
 	"regression-attribution": REGRESSION_ATTRIBUTION,
-	"regression-prevention": REGRESSION_PREVENTION,
 };

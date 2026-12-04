@@ -181,6 +181,34 @@ describe("verification-commands component test", () => {
 		}
 	});
 
+	it("two commands that differ only in a secret are one unit and pay once", async () => {
+		const { db, close } = await tempDb();
+		try {
+			await insertSession(db, "vc-9");
+			await insertMessages(db, "vc-9", [
+				call("v1", "bash", { command: "API_TOKEN=aaa tools/ci/verify-all" }, 10),
+				done("v1", "bash", 130),
+				call("c1", "bash", { command: "git commit -m 'chore: one'" }, 140),
+				done("c1", "bash", 141),
+				call("v2", "bash", { command: "API_TOKEN=bbb tools/ci/verify-all" }, 200),
+				done("v2", "bash", 320),
+				call("c2", "bash", { command: "git commit -m 'chore: two'" }, 330),
+				done("c2", "bash", 331),
+			]);
+			const { fw, decision } = await framework(db, "jev/jev-1.13.0");
+			await fw.run("vc-9", {});
+
+			assert.equal(decision.calls.length, 1, "the redacted command is one unit");
+			const nodes = (await db
+				.prepare("SELECT content_json FROM analysis_nodes WHERE analyzer_id = 'verification-commands'")
+				.all()) as Array<{ content_json: string }>;
+			assert.equal(nodes.length, 1);
+			assert.match(JSON.parse(nodes[0]!.content_json)["command"] as string, /API_TOKEN=<redacted> tools\/ci\/verify-all/);
+		} finally {
+			await close();
+		}
+	});
+
 	it("the off-switch keeps every command line on the machine", async () => {
 		const { db, close } = await tempDb();
 		try {
