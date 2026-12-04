@@ -9,6 +9,9 @@ function settledBy(rule: unknown, decided: unknown): string {
 	return rule === "decision-model" ? "model" : "rule";
 }
 
+/** The version whose label definitions the section documents. */
+export const LABELS_SINCE = "1.4";
+
 /**
  * Who wrote the messages that start a turn: the person typing, the person
  * pasting, an agent, or the harness. Named rules settle almost every label, so
@@ -30,7 +33,10 @@ export const messageOriginFingerprint: FingerprintContributor = {
 		],
 	},
 	async read(ctx) {
-		const measured = new Set(await ctx.runs("message-origin"));
+		// Labels moved in 1.2 (pasted), 1.3 (three unmarked agent forms) and 1.4
+		// (two of the 1.3 patterns narrowed), so a session whose current nodes
+		// are older is not measured: its labels mean something else.
+		const measured = new Set(await ctx.runs("message-origin", LABELS_SINCE));
 		const labels = await ctx.nodes("message-origin", { origin: "$.origin", rule: "$.rule", decided: "$.decided" });
 		return {
 			measured: [...measured],
