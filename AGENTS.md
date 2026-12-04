@@ -48,6 +48,18 @@ TypeBox for all data shapes. No bare `interface` or `type` declarations. Every s
 - Runner: `node:test` + `node:assert`. No test frameworks.
 - Fixtures in `tests/fixtures/`. Hand-written, deterministic, version-controlled. No real session data — synthetic only.
 
+## Matchers
+
+A matcher names every form of the construct it reads, and a test covers each
+form: every base a pull request can target, every template a producer can
+emit, the direct path and the symlinked one, the shell wrappers a command
+really arrives in. A matcher tested against one form only is the bug, not the
+edge case.
+
+The caller's guarantee lives in the type, or in a check at the boundary that
+receives the input. A function that takes argv takes a list of tokens; a
+function that prices a month of usage carries the unit in its type.
+
 ## Integration tests
 
 `test/integration/test-commands.ts` exercises the real pipeline end-to-end without a Pi runtime: it syncs fixtures, runs the analyzer framework with a deterministic mock LLM, and asserts the analysis graph, materialised proposals, idempotent re-runs, revise-mode version lineage, and the proposal lifecycle (accept/reject). Run it with `node --import tsx test/integration/test-commands.ts`, or via the wrapper `test/integration/run-integration.sh`.
