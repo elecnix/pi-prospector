@@ -33,6 +33,9 @@ export const staleVerificationFingerprintContributor: FingerprintContributor = {
 			unverifiedCommits: "$.unverified_commit_count",
 			...Object.fromEntries(CAUSES.map((c) => [c, `$.stale_seconds_by_cause.${c}`])),
 		});
+		// A current node from before the field existed adds no figure, so the
+		// session it belongs to does not count as measured.
+		for (const n of nodes) if (typeof n["staleSeconds"] !== "number") measured.delete(String(n["session"]));
 		const rows: FingerprintRow[] = [];
 		for (const r of nodes.filter((n) => measured.has(String(n["session"])) && typeof n["staleSeconds"] === "number")) {
 			const session = r["session"]!;

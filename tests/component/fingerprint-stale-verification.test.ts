@@ -34,6 +34,10 @@ describe("fingerprint section: stale verification", () => {
 			const agent = i === 3 ? 720.4 : 720;
 			await seedNode(t.db, id, "stale-verification", i <= 5 ? node(3600, { agent, user: i === 1 ? 60 : 0, subagent: 0 }, 1) : node(3600, { agent: 0, user: 0, subagent: 0 }, 0), "1.0");
 		}
+		// s7's current node predates `stale_seconds`: it adds no figure and is not measured.
+		await seedSession(t.db, "s7");
+		await seedRun(t.db, "s7", "stale-verification", "1.0");
+		await seedNode(t.db, "s7", "stale-verification", { session_id: "x", passing_run_count: 1, passing_run_seconds: 60, untimed_run_count: 0 }, "1.0");
 	});
 	after(() => t.close());
 
