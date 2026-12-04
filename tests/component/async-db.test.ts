@@ -327,4 +327,22 @@ describe("AsyncDatabase worker bridge", () => {
 			await db.close();
 		}
 	});
+	it("refuses a begin mode it does not know, instead of starting a deferred transaction", async () => {
+		const db = new AsyncDatabase(tempDbPath());
+		try {
+			await db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+			// Each of these once ran a plain BEGIN, so a caller that asked for the write lock
+			// got the deferred upgrade this branch exists to avoid.
+			for (const mode of ["immediate", "EXCLUSIVE", "BEGIN IMMEDIATE", ""]) {
+				await assert.rejects(db.invoke("begin", mode), { message: `unknown begin mode: "${mode}"` });
+			}
+			// No transaction was left open: a real one still begins and commits.
+			await db.transaction(async () => {
+				await db.prepare("INSERT INTO t (id) VALUES (1)").run();
+			}, { immediate: true })();
+			assert.deepEqual(await db.prepare("SELECT id FROM t").all(), [{ id: 1 }]);
+		} finally {
+			await db.close();
+		}
+	});
 });
