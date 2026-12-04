@@ -103,6 +103,18 @@ function allStmt(sql: string, params: unknown) {
 	return s.all();
 }
 
+/**
+ * The statement that starts a transaction in the caller's mode: none for a
+ * deferred BEGIN, "IMMEDIATE" to take the write lock now. Any other mode is an
+ * error, because a silent deferred BEGIN would hand a caller that asked for
+ * the lock the upgrade that fails with SQLITE_BUSY_SNAPSHOT.
+ */
+function beginStatement(mode: string | undefined): string {
+	if (mode === undefined) return "BEGIN";
+	if (mode === "IMMEDIATE") return "BEGIN IMMEDIATE";
+	throw new Error(`unknown begin mode: ${JSON.stringify(mode)}`);
+}
+
 function run(msg: WorkerMsg): unknown {
 	if (openError !== undefined) {
 		if (msg.op === "close") return undefined;
@@ -121,7 +133,7 @@ function run(msg: WorkerMsg): unknown {
 		case "pragma":
 			return mono(db.pragma(msg.sql!));
 		case "begin":
-			db.exec("BEGIN");
+			db.exec(beginStatement(msg.sql));
 			return undefined;
 		case "commit":
 			db.exec("COMMIT");

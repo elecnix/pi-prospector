@@ -48,6 +48,13 @@ export const BUSY_TIMEOUT_MS = 30_000;
 export const OpenOptions = Type.Object({ readonly: Type.Optional(Type.Boolean()) });
 export type OpenOptions = Static<typeof OpenOptions>;
 
+/**
+ * How to start a transaction. `immediate` starts it with `BEGIN IMMEDIATE`, which
+ * takes the write lock now rather than at the first write; see {@link AsyncDatabase.transaction}.
+ */
+export const TransactionOptions = Type.Object({ immediate: Type.Optional(Type.Boolean()) });
+export type TransactionOptions = Static<typeof TransactionOptions>;
+
 interface WorkerMsg {
 	id: number;
 	op: string;
@@ -60,7 +67,14 @@ interface Pending {
 	reject: (err: Error) => void;
 }
 
-const IN_TX = new AsyncLocalStorage<boolean>();
+/**
+ * Which kind of transaction the current async context is inside: `immediate`
+ * when the outermost one took the write lock at BEGIN, `deferred` when it did
+ * not. A savepoint cannot take a lock its outer transaction does not hold, so
+ * the kind decides whether a nested `{ immediate: true }` can be honoured.
+ */
+type TransactionKind = "immediate" | "deferred";
+const IN_TX = new AsyncLocalStorage<TransactionKind>();
 
 /**
  * The `execArgv` for the sqlite worker, or undefined to inherit the parent's.
@@ -161,18 +175,38 @@ export class AsyncDatabase {
 	 * better-sqlite3's `db.transaction(fn)()` shape), but async. The transaction
 	 * holds the exclusive mutex for the whole body, so no concurrent statement
 	 * can enter the open transaction; on throw it rolls back.
+	 *
+	 * `options.immediate` starts it with `BEGIN IMMEDIATE`, which takes the write
+	 * lock now rather than at the first write. A deferred transaction that reads
+	 * first can find, at its first write, that another connection committed since
+	 * its snapshot started; SQLite then fails it with SQLITE_BUSY_SNAPSHOT instead
+	 * of invoking the busy handler, so it does not wait. A caller whose body must
+	 * not lose that race — the migration — takes the lock up front and waits on
+	 * the busy timeout like any other writer.
+	 *
+	 * A nested transaction is a savepoint, and SQLite cannot take a lock from
+	 * inside one. The flag is therefore honoured only by the outermost
+	 * transaction: nesting `{ immediate: true }` inside an immediate one is fine
+	 * (the lock is already held), and inside a deferred one it throws, because the
+	 * savepoint would neither take the lock nor wait for it.
 	 */
-	transaction<R>(fn: () => Promise<R>): () => Promise<R> {
+	transaction<R>(fn: () => Promise<R>, options: TransactionOptions = {}): () => Promise<R> {
 		return () => {
-			// Nested transaction: we are already inside an open transaction (the
-			// IN_TX context is set and the outer tx holds the mutex). better-sqlite3
-			// nests these with savepoints; we must too, and must NOT re-acquire the
-			// outer mutex here — `#exclusive` chains onto `#tail`, which the outer
+			// Nested transaction: we are already inside an open transaction (the IN_TX
+			// context is set and the outer tx holds the mutex). better-sqlite3 nests
+			// these with savepoints; we must too, and must NOT re-acquire the outer
+			// mutex here — `#exclusive` chains onto `#tail`, which the outer
 			// transaction already holds while waiting for its body, so re-entering it
 			// would self-deadlock. The worker's `exec` op runs the savepoint SQL.
-			if (IN_TX.getStore()) {
-				const name = `sp${++this.#spSeq}`;
-				return IN_TX.run(true, async () => {
+			const kind = IN_TX.getStore();
+			if (kind) {
+				return IN_TX.run(kind, async () => {
+					if (options.immediate === true && kind === "deferred") {
+						throw new Error(
+							"BEGIN IMMEDIATE cannot be taken inside a deferred transaction: a savepoint does not take the write lock, so the outer transaction's first write would fail with SQLITE_BUSY_SNAPSHOT instead of waiting on the busy timeout. Start the outermost transaction with { immediate: true }. "
+						);
+					}
+					const name = `sp${++this.#spSeq}`;
 					await this.invoke("exec", `SAVEPOINT ${name}`);
 					let ok = false;
 					try {
@@ -194,8 +228,9 @@ export class AsyncDatabase {
 			// already holds — an ordered invoke inside the tx must not chain onto
 			// the tail again, or it would wait on its own completion.
 			return this.#exclusive(() =>
-				IN_TX.run(true, async () => {
-					await this.invoke("begin", undefined);
+				IN_TX.run(options.immediate ? "immediate" : "deferred", async () => {
+					// The worker reads the sql of a `begin` as its mode: "IMMEDIATE" or nothing.
+					await this.invoke("begin", options.immediate ? "IMMEDIATE" : undefined);
 					let ok = false;
 					try {
 						const result = await fn();
