@@ -27,6 +27,10 @@ describe("message-origin fingerprint", () => {
 			await seedNode(t.db, id, "message-origin", origin("typed", "undecided", false), "1.4");
 		}
 		await seedSession(t.db, "never-ran");
+		// An older run's labels mean something else: the version floor leaves it out.
+		await seedSession(t.db, "old-version");
+		await seedRun(t.db, "old-version", "message-origin", "1.3");
+		await seedNode(t.db, "old-version", "message-origin", origin("typed", "no-machine-sign"), "1.3");
 	});
 	after(() => t.close());
 
