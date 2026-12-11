@@ -23,6 +23,7 @@ export const MCP_HELP =
 	"The server stops when stdin closes.\n\n" +
 	"Tools:\n" +
 	"  search_sessions          Rank sessions for a keyword query. Call this first.\n" +
-	"  search_session_messages  Rank the matching messages inside one session returned by search_sessions.\n\n" +
+	"  search_session_messages  Rank the matching messages inside one session returned by search_sessions.\n" +
+	"  session_keywords         List the keywords that most set one session apart, from a session id.\n\n" +
 	`${QUERY_SYNTAX}\n\n` +
 	'Client configuration: {"mcpServers":{"prospect":{"command":"prospect","args":["mcp"]}}}';

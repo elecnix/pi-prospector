@@ -23,7 +23,7 @@ describe("prospect mcp in the CLI", () => {
 		assert.match(out, /^ {2}mcp +Serve session search to agents over MCP \(stdio\)\./m);
 	});
 
-	it("prints its own help for `help mcp` and `mcp --help`, naming both tools", async () => {
+	it("prints its own help for `help mcp` and `mcp --help`, naming every tool", async () => {
 		const viaHelp = await capture(["help", "mcp"]);
 		const viaFlag = await capture(["mcp", "--help"]);
 		assert.equal(viaHelp.code, 0);
@@ -31,6 +31,7 @@ describe("prospect mcp in the CLI", () => {
 		assert.equal(viaFlag.out, viaHelp.out);
 		assert.match(viaHelp.out, /search_sessions/);
 		assert.match(viaHelp.out, /search_session_messages/);
+		assert.match(viaHelp.out, /session_keywords/);
 	});
 
 	it("is not a slash command: the command table does not carry it", async () => {

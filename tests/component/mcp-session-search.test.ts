@@ -54,13 +54,14 @@ function textOf(result: unknown): string {
 }
 
 describe("session-search tools over an in-memory transport", () => {
-	it("lists both tools with JSON-schema inputs and syntax-teaching descriptions", async () => {
+	it("lists every tool with a JSON-schema input, and teaches the query syntax in the two search tools", async () => {
 		const { client, stop } = await connect();
 		try {
 			const { tools } = await client.listTools();
-			assert.deepEqual(tools.map((t) => t.name).sort(), ["search_session_messages", "search_sessions"]);
+			assert.deepEqual(tools.map((t) => t.name).sort(), ["search_session_messages", "search_sessions", "session_keywords"]);
 			for (const t of tools) {
 				assert.equal(t.inputSchema.type, "object");
+				if (t.name === "session_keywords") continue; // takes no query, so it teaches no syntax
 				// Operators are upper case in FTS5, and a bare "or" or "and" is ordinary prose,
 				// so each must appear as its own upper-case word.
 				for (const op of ["AND", "OR", "NOT", "NEAR"]) {
@@ -71,7 +72,7 @@ describe("session-search tools over an in-memory transport", () => {
 				}
 			}
 			const names = SESSION_SEARCH_TOOLS.map((t) => t.name).sort();
-			assert.deepEqual(names, ["search_session_messages", "search_sessions"]);
+			assert.deepEqual(names, ["search_session_messages", "search_sessions", "session_keywords"]);
 			const sessions = tools.find((t) => t.name === "search_sessions")!;
 			assert.match(sessions.description ?? "", /search_session_messages/);
 			assert.deepEqual(sessions.inputSchema.required, ["query"]);
@@ -214,7 +215,7 @@ describe("prospect mcp over stdio", () => {
 		for (const f of frames) assert.equal(f.jsonrpc, "2.0", "every stdout line is a JSON-RPC frame");
 		assert.ok(frames.find((f) => f.id === 1)?.result?.["serverInfo"]);
 		const tools = frames.find((f) => f.id === 2)?.result?.["tools"] as Array<{ name: string }>;
-		assert.equal(tools.length, 2);
+		assert.equal(tools.length, 3);
 		const call = frames.find((f) => f.id === 3)?.result as { structuredContent: { sessions: Array<{ session_id: string }> } };
 		assert.equal(call.structuredContent.sessions[0]?.session_id, "s-backoff");
 		assert.equal(code, 0, "stdin closing ends the process cleanly");

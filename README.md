@@ -741,7 +741,7 @@ Print a fingerprint of your sessions as JSON. It covers how long and how often y
 
 ### `prospect mcp`
 
-An agent that needs an earlier conversation can search the index through MCP. The command serves two tools over stdio. It opens the database read-only and stops when stdin closes. Add it to an MCP client with:
+An agent that needs an earlier conversation can search the index through MCP. The command serves three tools over stdio. It opens the database read-only and stops when stdin closes. Add it to an MCP client with:
 
 ```json
 {"mcpServers":{"prospect":{"command":"prospect","args":["mcp"]}}}
@@ -751,7 +751,9 @@ An agent that needs an earlier conversation can search the index through MCP. Th
 
 `search_session_messages` ranks the matching messages inside one session, taking the `session_id` from a `search_sessions` result. Each match lists the message id, role, timestamp, the field that matched and a highlighted snippet. Arguments: `session_id`, `query`, and optionally `limit`.
 
-Both read `messages_fts` and take its query syntax, described under `/prospect-search`. A malformed query, an empty one or an unknown session id returns a tool error instead of an empty result.
+`session_keywords` lists the terms that most set one session apart, taking a `session_id` from a `search_sessions` result and optionally a `limit` (50 by default, at most 100). It is the same read as [`/prospect-keywords`](#prospect-keywords-session-id---limit-n), ranked against the sessions in the index as they stand now. An index written before the term index existed returns a tool error that names `prospect sync`.
+
+The two search tools read `messages_fts` and take its query syntax, described under `/prospect-search`. A malformed query, an empty one or an unknown session id returns a tool error instead of an empty result.
 
 ## Pi tool: `prospect`
 
