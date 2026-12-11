@@ -202,3 +202,24 @@ describe("searchSessions over more matches than the candidate cap", () => {
 		}
 	});
 });
+
+describe("searchWithinSession over more matches than the read cap", () => {
+	it("counts every match it left out, not only the ones it fetched", async () => {
+		const big = await tempDb();
+		try {
+			await insertSession(big.db, "wide", "/tmp/wide.jsonl", "", "pi");
+			const insertWide = big.db.transaction(async () => {
+				const stmt = big.db.prepare(
+					"INSERT INTO messages (id, session_id, source, timestamp, role, content_text) VALUES (?, 'wide', 'pi', '2026-01-01T00:00:00Z', 'user', ?)",
+				);
+				for (let i = 0; i < 600; i++) await stmt.run(`wide-${i}`, `ledger entry ${i}`);
+			});
+			await insertWide();
+			const r = await searchWithinSession(big.db, "wide", "ledger", { limit: 50 });
+			assert.equal(r.matches.length, 50);
+			assert.equal(r.omitted_by_limit, 550);
+		} finally {
+			await big.close();
+		}
+	});
+});

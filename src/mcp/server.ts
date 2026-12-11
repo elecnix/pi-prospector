@@ -40,7 +40,7 @@ export async function serveSessionSearch(dbPath: string): Promise<void> {
 	const closed = new Promise<void>((resolve) => {
 		server.onclose = resolve;
 		// The SDK's stdio transport watches stdin for data and errors only.
-		process.stdin.once("end", () => void server.close());
+		process.stdin.once("end", () => void server.close().finally(resolve));
 	});
 	try {
 		await server.connect(new StdioServerTransport());

@@ -61,8 +61,13 @@ describe("session-search tools over an in-memory transport", () => {
 			assert.deepEqual(tools.map((t) => t.name).sort(), ["search_session_messages", "search_sessions"]);
 			for (const t of tools) {
 				assert.equal(t.inputSchema.type, "object");
-				for (const word of ["AND", "OR", "NOT", "NEAR", "prefix", "quoted"]) {
-					assert.match(t.description ?? "", new RegExp(word, "i"), `${t.name} description mentions ${word}`);
+				// Operators are upper case in FTS5, and a bare "or" or "and" is ordinary prose,
+				// so each must appear as its own upper-case word.
+				for (const op of ["AND", "OR", "NOT", "NEAR"]) {
+					assert.match(t.description ?? "", new RegExp(`\\b${op}\\b`), `${t.name} description names ${op}`);
+				}
+				for (const word of ["prefix", "quoted", "content_thinking"]) {
+					assert.match(t.description ?? "", new RegExp(`\\b${word}\\b`, "i"), `${t.name} description mentions ${word}`);
 				}
 			}
 			const names = SESSION_SEARCH_TOOLS.map((t) => t.name).sort();

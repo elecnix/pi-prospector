@@ -477,7 +477,13 @@ export async function searchWithinSession(
 	const known = await db.prepare("SELECT 1 AS found FROM sessions WHERE id = ?").get(sessionId);
 	if (known === undefined) throw new Error(`unknown session '${sessionId}' (take a session_id from a search_sessions result)`);
 	let rows: WithinSessionRow[];
+	let total: number;
 	try {
+		// The fetch below is capped, so the true match count comes from its own query.
+		const counted = (await db
+			.prepare("SELECT COUNT(*) AS total FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid WHERE messages_fts MATCH ? AND m.session_id = ?")
+			.get(q, sessionId)) as { total: number };
+		total = counted.total;
 		rows = (await db
 			.prepare(
 				`SELECT m.id AS message_id, m.role, m.timestamp, bm25(messages_fts) AS rank,
@@ -502,5 +508,5 @@ export async function searchWithinSession(
 			field: thinkingOnly ? "content_thinking" : "content_text",
 		};
 	});
-	return { query: q, session_id: sessionId, matches: matches.slice(0, limit), omitted_by_limit: Math.max(0, matches.length - limit) };
+	return { query: q, session_id: sessionId, matches: matches.slice(0, limit), omitted_by_limit: Math.max(0, total - limit) };
 }
