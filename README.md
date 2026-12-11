@@ -570,6 +570,16 @@ This reads the graph and never writes to it: it renders what analysis has alread
 
 Print a summary of the database: sessions indexed, messages and tool results, sessions analysed, proposals by status (`open`/`applied`/`rejected`/`duplicate`), and analysis-graph totals (nodes, edges, runs, and a breakdown of nodes by kind).
 
+### `/prospect-keywords <session-id> [--limit N]`
+
+Print the keywords that set one session apart: terms it uses often that few other sessions use. Each line shows the term, its score, how many times the session uses it, and how many sessions use it. The default is 50 terms and the most is 100.
+
+A term scores high when this session repeats it and few other sessions hold it at all, so a word every session says ranks last. The score counts sessions, not messages: a term repeated across one session's many messages still ranks high. It reads the user and assistant text. It drops function words in English and French, and what is not a word: numbers, hashes, UUIDs, paths, durations and sizes (`8m05s`, `2mb`, `16px`), and random identifiers, meaning a token of eight or more characters that mixes letters and digits and is not a word with a short version suffix (`sha256` and `python312` stay). When it ranks, it also drops a term of 16 or more letters that one session uses once and no other session holds, which is flattened camelCase or a blob. A real long word seen once in the whole corpus is dropped with them, and survives as soon as a second session holds it.
+
+Ranking is against the corpus as it stands now. `prospect sync` adds each message's terms to the index in the transaction that stores the message, so a session synced a moment ago has keywords at once and every other session's list moves with it. There is no rebuild and no refresh step. The first command that migrates the index after an upgrade, such as `prospect sync`, builds it from the stored messages once.
+
+`prospect keywords` never migrates or writes: it opens the index read-only, and on an index from before the term index it stops and tells you to run `prospect sync`. A session id the index does not hold is an error.
+
 ### `/prospect-proposals [status] [--source pi|claude|codex|opencode|cline] [--session <id>]`
 
 List proposals, optionally filtered by status (`open`, `applied`, `rejected`, `duplicate`), by the coding harness that produced the session (`--source pi`, `--source claude` or `--source codex`), and/or scoped to a single session (`--session <id>`). Each group header shows the harness as `[Pi]`, `[Claude]` or `[Codex]`. Each row shows its status, a score label, target, title, summary, and full id — together with a ready-to-paste `prospect show <id>` hint (proposal ids are time-ordered, so short prefixes can collide; the full id is always unambiguous). If you have decided a proposal, the row also shows your latest **decision** (verdict, disposition, and rationale).

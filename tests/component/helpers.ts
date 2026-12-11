@@ -4,6 +4,7 @@ import * as os from "node:os";
 import assert from "node:assert/strict";
 import { type AsyncDatabase, openAsyncDatabase } from "../../src/db/async-db.js";
 import { migrate } from "../../src/db/schema.js";
+import { indexSessionTerms } from "../../src/db/keyword-queries.js";
 import { AnalyzerFramework } from "../../src/analyze/framework.js";
 import { createMockLLM } from "../../src/analyze/mock-llm.js";
 import { DEFAULT_MODEL_TIERS } from "../../src/analyze/model-tiers.js";
@@ -190,6 +191,8 @@ export async function insertMessages(db: AsyncDatabase, sessionId: string, messa
 		ids.push(id);
 		parent = id;
 	}
+	// Sync keeps the term index beside the messages it stores; a fixture that bypasses sync does the same.
+	await indexSessionTerms(db, messages.map((m) => ({ session_id: sessionId, role: m.role, content_text: m.text ?? null })));
 	return ids;
 }
 

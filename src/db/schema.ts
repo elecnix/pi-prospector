@@ -2,6 +2,7 @@ import * as os from "node:os";
 import { BUSY_TIMEOUT_MS, type AsyncDatabase } from "./async-db.js";
 import { migrateDecisionsToAssertions } from "./assertions.js";
 import { NOT_REVISED_LIVE, NOT_MUTED_LIVE } from "./current-generation.js";
+import { ensureTermIndex } from "./keyword-queries.js";
 import { isChildRunSessionPath, parentKindOf, parentSessionFromRunPath } from "../sync/pi-naming.js";
 import { repairCodexParents } from "../sync/sources/codex/parent-link.js";
 
@@ -14,6 +15,7 @@ import { repairCodexParents } from "../sync/sources/codex/parent-link.js";
  *
  * Tables:
  *   sessions, messages, messages_fts   — the read-only session index
+ *   session_terms, term_sessions       — each session's terms and each term's session count (keywords)
  *   background_tasks                   — when a backgrounded tool call really finished
  *   proposals_fts                      — full-text over the proposal store (search)
  *   subagent_runs                      — child-run artifact metadata, joined by project
@@ -504,6 +506,10 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 			VALUES ('delete', OLD.rowid, OLD.content_text, OLD.content_thinking);
 		END;
 	`);
+
+	// The term index a session's keywords are read from: derived from `messages`
+	// like the FTS index above, built here when missing, kept by sync afterwards.
+	await ensureTermIndex(db);
 
 	// Proposal full-text index (issue #194): the searchable half of the corpus
 	// search surface. External-content over proposals, kept in sync by triggers

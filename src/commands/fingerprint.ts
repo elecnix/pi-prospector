@@ -1,10 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionCommandContext } from "../pi-stubs.js";
-import { getDbPath } from "../config.js";
 import { BUILTIN_ANALYZERS } from "../analyze/defaults.js";
 import type { AsyncDatabase } from "../db/async-db.js";
-import { openReadOnlyIndex } from "../db/read-only.js";
+import { withReadOnlyIndex } from "../db/read-only.js";
 import { buildFingerprint, parseFingerprintArgs } from "../fingerprint/build.js";
 import { collectContributors } from "../fingerprint/registry.js";
 import { resolveRenderer } from "../fingerprint/renderers.js";
@@ -78,15 +77,5 @@ export async function prospectFingerprint(args: string, ctx: ExtensionCommandCon
 		emit(text, out, ctx, "Fingerprint");
 	} catch (err) {
 		ctx.ui.notify(`prospect fingerprint: ${err instanceof Error ? err.message : String(err)}`, "error");
-	}
-}
-
-/** Run `read` on the index opened read-only, and close it after. */
-export async function withReadOnlyIndex<T>(read: (db: AsyncDatabase) => Promise<T>): Promise<T> {
-	const db = await openReadOnlyIndex(getDbPath());
-	try {
-		return await read(db);
-	} finally {
-		await db.close();
 	}
 }

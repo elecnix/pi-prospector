@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { openAsyncDatabase, type AsyncDatabase } from "./async-db.js";
 import { migrate } from "./schema.js";
 import { loadOnce } from "../lazy.js";
+import { getDbPath } from "../config.js";
 
 /**
  * Open the index for a command that only reads it.
@@ -83,4 +84,14 @@ export async function openReadOnlyIndex(path: string): Promise<AsyncDatabase> {
 		throw new Error(`the index at ${path} is older than this version of pi-prospector (it lacks ${shown}); run \`prospect sync\` or \`prospect analyze\` to upgrade it, then try again`);
 	}
 	return db;
+}
+
+/** Run `read` on the index opened read-only at the configured path, and close it after. */
+export async function withReadOnlyIndex<T>(read: (db: AsyncDatabase) => Promise<T>): Promise<T> {
+	const db = await openReadOnlyIndex(getDbPath());
+	try {
+		return await read(db);
+	} finally {
+		await db.close();
+	}
 }
