@@ -63,6 +63,13 @@ roughly the order concepts build on one another.
   **unknown** — never a silent default to one host name, because assigning a
   missing measurement a value it never had is the same lie as pricing an
   unpriced message at zero.
+- **Session search**: a read over a session's messages that answers which
+  sessions discuss a topic, then which of their messages do. A session's score
+  is the sum of its best three message scores, where a message's score is the
+  negated bm25 rank of the query in `messages_fts`. Summing a fixed number of
+  messages stops a long session from ranking high on volume. The score is
+  computed from the index at query time, and the read does not add a node or an edge.
+  `prospect mcp` serves it to agents.
 - **Data source** — an origin of session data. A harness is one. So is an
   extension that adds data of its own: `pi-subagents` writes a child run's
   session into a `run-N` directory and drops an artifact set beside the parent

@@ -729,6 +729,20 @@ Print a fingerprint of your sessions as JSON. It covers how long and how often y
 - It reads only. It opens the database read-only and never upgrades its schema. When the index is missing or older than the installed pi-prospector, it stops and tells you to run `prospect sync`. It never runs analysis, so run `/prospect-analyze` first to fill the sections that depend on the graph. The standalone `prospect fingerprint` doesn't ask the usage-report question or send a report, because both write to disk.
 - Each section comes from a contributor that an analyzer registers in `Analyzer.fingerprint`, so a new analyzer adds a section without a change to the builder. `DESIGN.md` defines the contributor and renderer extension points.
 
+### `prospect mcp`
+
+An agent that needs an earlier conversation can search the index through MCP. The command serves two tools over stdio. It opens the database read-only and stops when stdin closes. Add it to an MCP client with:
+
+```json
+{"mcpServers":{"prospect":{"command":"prospect","args":["mcp"]}}}
+```
+
+`search_sessions` ranks sessions for a keyword query. A session's score is the sum of its best three message scores, so a long session cannot rank high on length alone. Each result lists the session id, harness, project, name, start time, message count, the number of matching messages and a snippet of its best message. Arguments: `query`, and optionally `limit` (10 by default, at most 50), `source` and `project`.
+
+`search_session_messages` ranks the matching messages inside one session, taking the `session_id` from a `search_sessions` result. Each match lists the message id, role, timestamp, the field that matched and a highlighted snippet. Arguments: `session_id`, `query`, and optionally `limit`.
+
+Both read `messages_fts` and take its query syntax, described under `/prospect-search`. A malformed query, an empty one or an unknown session id returns a tool error instead of an empty result.
+
 ## Pi tool: `prospect`
 
 When installed, pi-prospector registers a `prospect` tool the Pi coding agent can call during a session:
