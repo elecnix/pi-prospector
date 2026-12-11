@@ -78,6 +78,19 @@ describe("keywordTerms: noise rules", () => {
 		assert.deepEqual(terms("read https://github.com/elecnix/pi-prospector/issues/400 first"), ["first", "read"]);
 	});
 
+	it("drops a path whose segments carry accents, in every path form, and leaves no fragment of it", () => {
+		assert.deepEqual(terms("see ~/Documents/résumé.pdf now"), ["now", "see"]);
+		assert.deepEqual(terms("open /Users/josé/Projets/café.md now"), ["now", "open"]);
+		assert.deepEqual(terms("open ./données/résumé.ts now"), ["now", "open"]);
+		assert.deepEqual(terms("open dossier/résumé.txt now"), ["now", "open"]);
+		assert.deepEqual(terms("open https://exemple.fr/café/menu?q=thé now"), ["now", "open"]);
+	});
+
+	it("drops a path written in another script", () => {
+		assert.deepEqual(terms("open /home/пользователь/файл.txt now"), ["now", "open"]);
+		assert.deepEqual(terms("open ~/文档/报告.pdf now"), ["now", "open"]);
+	});
+
 	it("keeps both words of a one-slash pair and a slash command's name", () => {
 		assert.deepEqual(terms("and/or then /prospect-sync"), ["and", "prospect", "sync", "then"]);
 	});

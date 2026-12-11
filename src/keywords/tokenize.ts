@@ -23,21 +23,23 @@ export const MAX_TERM_LENGTH = 40;
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
-const PATH_CHARS = "[\\w.@%+~-]";
+const PATH_CHARS = "[\\p{L}\\p{N}_.@%+~-]";
 /**
  * Every form a path or a link takes in prose: a URL with a scheme; a path of two
  * segments or more, absolute (`/a/b`), relative (`./a/b`, `../a/b`, `a/b/c`) or
  * from home (`~/a/b`); and a single-slash path that names a file (`src/schema.ts`).
  * A single slash without a file extension (`and/or`, `/prospect-sync`) is two
- * words or a command, not a path, and stays.
+ * words or a command, not a path, and stays. Segments are letters and digits of
+ * any script, and the text is folded first, so an accent never ends a path early
+ * and leaves its tail behind as a term.
  */
 const PATH = new RegExp(
 	[
 		"\\b[a-z][a-z0-9+.-]*:\\/\\/\\S+",
 		`(?:${PATH_CHARS}*\\/){2,}${PATH_CHARS}*`,
-		`${PATH_CHARS}*\\/[\\w@%+~-]+\\.[A-Za-z][A-Za-z0-9]{0,7}\\b`,
+		`${PATH_CHARS}*\\/[\\p{L}\\p{N}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}]{0,7}(?![\\p{L}\\p{N}])`,
 	].join("|"),
-	"gi",
+	"giu",
 );
 
 /** A git hash or hex digest: seven or more hex digits, at least one of them a digit, so `defaced` stays a word. */
@@ -54,7 +56,7 @@ export function foldTerm(text: string): string {
 /** The terms of `text` with how many times each occurs. */
 export function keywordTerms(text: string): Map<string, number> {
 	const counts = new Map<string, number>();
-	const words = foldTerm(text.replace(UUID, " ").replace(PATH, " ")).split(NOT_WORD);
+	const words = foldTerm(text).replace(UUID, " ").replace(PATH, " ").split(NOT_WORD);
 	for (const word of words) {
 		if (word.length < MIN_TERM_LENGTH || word.length > MAX_TERM_LENGTH) continue;
 		if (NUMBER.test(word) || HASH.test(word)) continue;
