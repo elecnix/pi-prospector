@@ -19,6 +19,7 @@
  * result list answers "where does this appear in my corpus at all".
  */
 
+import { Type, type Static } from "typebox";
 import type { AsyncDatabase } from "./async-db.js";
 
 /** Snippet highlight markers wrapped around each matched term. */
@@ -245,4 +246,261 @@ function wrapFtsError(err: unknown, query: string): Error {
 		);
 	}
 	throw err;
+}
+
+// ───────────────────────── session search ─────────────────────────
+//
+// Two reads over `messages_fts` for an agent that wants the right session
+// first and the right messages second. No new table or index: a session's
+// score is computed from its messages' bm25 scores at query time, so an
+// append-only session needs no reindex.
+
+/** Candidate messages scored per query. A query matching more keeps the best-scoring ones. */
+export const MAX_SESSION_CANDIDATES = 5000;
+/** Messages a session's score sums, best first. A long session cannot win by volume. */
+export const SESSION_SCORE_MESSAGES = 3;
+/** Rows returned by one session search call, at most. */
+export const MAX_SESSION_SEARCH_LIMIT = 50;
+const DEFAULT_SESSION_SEARCH_LIMIT = 10;
+const SESSION_SNIPPET_TOKENS = 32;
+
+export const SessionHit = Type.Object({
+	session_id: Type.String(),
+	source: Type.String(),
+	project: Type.String(),
+	name: Type.Union([Type.String(), Type.Null()]),
+	started_at: Type.Union([Type.String(), Type.Null()]),
+	message_count: Type.Number(),
+	/** Sum of the session's top three message scores (score = -bm25, higher is better). */
+	score: Type.Number(),
+	/** Matching messages among the scored candidates. */
+	matching_messages: Type.Number(),
+	best_message_id: Type.String(),
+	best_snippet: Type.String(),
+});
+export type SessionHit = Static<typeof SessionHit>;
+
+export const SessionSearchResult = Type.Object({
+	query: Type.String(),
+	sessions: Type.Array(SessionHit),
+	omitted_by_limit: Type.Number(),
+	/** True when more messages matched than the candidate cap, so counts and scores cover the best ones only. */
+	candidates_truncated: Type.Boolean(),
+});
+export type SessionSearchResult = Static<typeof SessionSearchResult>;
+
+export const SessionSearchOptions = Type.Object({
+	limit: Type.Optional(Type.Number()),
+	source: Type.Optional(Type.String()),
+	project: Type.Optional(Type.String()),
+});
+export type SessionSearchOptions = Static<typeof SessionSearchOptions>;
+
+export const SessionMessageMatch = Type.Object({
+	message_id: Type.String(),
+	role: Type.String(),
+	timestamp: Type.Union([Type.String(), Type.Null()]),
+	/** bm25 rank, lower is better. */
+	rank: Type.Number(),
+	snippet: Type.String(),
+	field: Type.Union([Type.Literal("content_text"), Type.Literal("content_thinking")]),
+});
+export type SessionMessageMatch = Static<typeof SessionMessageMatch>;
+
+export const WithinSessionResult = Type.Object({
+	query: Type.String(),
+	session_id: Type.String(),
+	matches: Type.Array(SessionMessageMatch),
+	omitted_by_limit: Type.Number(),
+});
+export type WithinSessionResult = Static<typeof WithinSessionResult>;
+
+export const WithinSessionOptions = Type.Object({ limit: Type.Optional(Type.Number()) });
+export type WithinSessionOptions = Static<typeof WithinSessionOptions>;
+
+function requireQuery(query: string): string {
+	const q = query.trim();
+	if (q.length === 0) {
+		throw new Error("empty search query (FTS5 MATCH syntax: terms, \"quoted phrases\", a*, AND/OR/NOT, NEAR, column:term)");
+	}
+	return q;
+}
+
+/** A positive integer, capped at {@link MAX_SESSION_SEARCH_LIMIT}; the default when absent. */
+function sessionSearchLimit(limit: number | undefined): number {
+	if (limit === undefined) return DEFAULT_SESSION_SEARCH_LIMIT;
+	if (!Number.isInteger(limit) || limit <= 0) throw new Error("limit must be a positive integer");
+	return Math.min(limit, MAX_SESSION_SEARCH_LIMIT);
+}
+
+interface SessionAggregateRow {
+	session_id: string;
+	source: string;
+	project: string;
+	name: string | null;
+	started_at: string | null;
+	message_count: number;
+	score: number;
+	matching_messages: number;
+	best_message_id: string;
+	truncated: number;
+}
+
+interface SnippetRow {
+	message_id: string;
+	text_snippet: string | null;
+	thinking_snippet: string | null;
+}
+
+/**
+ * Rank sessions for a keyword query. Each matching message scores -bm25; a
+ * session's score is the sum of its best {@link SESSION_SCORE_MESSAGES}
+ * message scores. Throws an Error with a user-facing message when the query
+ * is empty or not valid FTS5 MATCH syntax.
+ */
+export async function searchSessions(db: AsyncDatabase, query: string, opts: SessionSearchOptions = {}): Promise<SessionSearchResult> {
+	const q = requireQuery(query);
+	const limit = sessionSearchLimit(opts.limit);
+	const filters = [opts.source !== undefined ? "AND s.source = ?" : "", opts.project !== undefined ? "AND s.project = ?" : ""].join(" ");
+	const params: (string | number)[] = [q];
+	if (opts.source !== undefined) params.push(opts.source);
+	if (opts.project !== undefined) params.push(opts.project);
+	// bm25() is only valid inside the FTS query itself, so the CTE computing it
+	// is MATERIALIZED: SQLite may not flatten it into the window query.
+	const sql = `
+		WITH hits AS MATERIALIZED (
+			SELECT m.session_id AS session_id, m.id AS message_id, -bm25(messages_fts) AS score
+			FROM messages_fts
+			JOIN messages m ON m.rowid = messages_fts.rowid
+			JOIN sessions s ON s.id = m.session_id
+			WHERE messages_fts MATCH ? ${filters}
+			ORDER BY score DESC, m.id
+			LIMIT ${MAX_SESSION_CANDIDATES + 1}
+		),
+		capped AS (
+			SELECT session_id, message_id, score,
+				ROW_NUMBER() OVER (ORDER BY score DESC, message_id) AS overall
+			FROM hits
+		),
+		ranked AS (
+			SELECT session_id, message_id, score,
+				ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY score DESC, message_id) AS rn,
+				COUNT(*) OVER (PARTITION BY session_id) AS matching
+			FROM capped WHERE overall <= ${MAX_SESSION_CANDIDATES}
+		)
+		SELECT s.id AS session_id, s.source, s.project, s.name, s.started_at, s.message_count,
+			SUM(r.score) AS score,
+			MAX(r.matching) AS matching_messages,
+			MAX(CASE WHEN r.rn = 1 THEN r.message_id END) AS best_message_id,
+			(SELECT COUNT(*) FROM hits) > ${MAX_SESSION_CANDIDATES} AS truncated
+		FROM ranked r JOIN sessions s ON s.id = r.session_id
+		WHERE r.rn <= ${SESSION_SCORE_MESSAGES}
+		GROUP BY s.id
+		ORDER BY score DESC, s.id`;
+	let rows: SessionAggregateRow[];
+	try {
+		rows = (await db.prepare(sql).all(...params)) as SessionAggregateRow[];
+	} catch (err) {
+		throw wrapFtsError(err, q);
+	}
+
+	const shown = rows.slice(0, limit);
+	const snippets = await bestSnippets(db, q, shown.map((r) => r.best_message_id));
+	return {
+		query: q,
+		sessions: shown.map((r) => ({
+			session_id: r.session_id,
+			source: r.source,
+			project: r.project,
+			name: r.name,
+			started_at: r.started_at,
+			message_count: r.message_count,
+			score: r.score,
+			matching_messages: r.matching_messages,
+			best_message_id: r.best_message_id,
+			best_snippet: snippets.get(r.best_message_id) ?? "",
+		})),
+		omitted_by_limit: Math.max(0, rows.length - limit),
+		candidates_truncated: rows.some((r) => r.truncated === 1),
+	};
+}
+
+/** Highlighted excerpt for each of the given messages, keyed by message id. */
+async function bestSnippets(db: AsyncDatabase, query: string, messageIds: string[]): Promise<Map<string, string>> {
+	const out = new Map<string, string>();
+	if (messageIds.length === 0) return out;
+	const marks = messageIds.map(() => "?").join(", ");
+	let rows: SnippetRow[];
+	try {
+		rows = (await db
+			.prepare(
+				`SELECT m.id AS message_id,
+					snippet(messages_fts, 0, '${SNIPPET_OPEN}', '${SNIPPET_CLOSE}', ' … ', ${SESSION_SNIPPET_TOKENS}) AS text_snippet,
+					snippet(messages_fts, 1, '${SNIPPET_OPEN}', '${SNIPPET_CLOSE}', ' … ', ${SESSION_SNIPPET_TOKENS}) AS thinking_snippet
+				FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+				WHERE messages_fts MATCH ? AND m.id IN (${marks})`,
+			)
+			.all(query, ...messageIds)) as SnippetRow[];
+	} catch (err) {
+		throw wrapFtsError(err, query);
+	}
+	for (const r of rows) out.set(r.message_id, pickSnippet(r));
+	return out;
+}
+
+/** The excerpt that carries a match marker, text first; the text excerpt when neither does. */
+function pickSnippet(r: SnippetRow): string {
+	if (hasMark(r.text_snippet)) return r.text_snippet;
+	if (hasMark(r.thinking_snippet)) return r.thinking_snippet;
+	return r.text_snippet ?? "";
+}
+
+interface WithinSessionRow extends SnippetRow {
+	role: string;
+	timestamp: string | null;
+	rank: number;
+}
+
+/**
+ * The messages of one session that match a keyword query, best bm25 first.
+ * Corpus-wide bm25 statistics still apply. An unknown session id is an error,
+ * because an empty list would read as "this session does not mention it".
+ */
+export async function searchWithinSession(
+	db: AsyncDatabase,
+	sessionId: string,
+	query: string,
+	opts: WithinSessionOptions = {},
+): Promise<WithinSessionResult> {
+	const q = requireQuery(query);
+	const limit = sessionSearchLimit(opts.limit);
+	const known = await db.prepare("SELECT 1 AS found FROM sessions WHERE id = ?").get(sessionId);
+	if (known === undefined) throw new Error(`unknown session '${sessionId}' (take a session_id from a search_sessions result)`);
+	let rows: WithinSessionRow[];
+	try {
+		rows = (await db
+			.prepare(
+				`SELECT m.id AS message_id, m.role, m.timestamp, bm25(messages_fts) AS rank,
+					snippet(messages_fts, 0, '${SNIPPET_OPEN}', '${SNIPPET_CLOSE}', ' … ', ${SESSION_SNIPPET_TOKENS}) AS text_snippet,
+					snippet(messages_fts, 1, '${SNIPPET_OPEN}', '${SNIPPET_CLOSE}', ' … ', ${SESSION_SNIPPET_TOKENS}) AS thinking_snippet
+				FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+				WHERE messages_fts MATCH ? AND m.session_id = ?
+				ORDER BY rank, m.id LIMIT ?`,
+			)
+			.all(q, sessionId, MAX_PER_KIND)) as WithinSessionRow[];
+	} catch (err) {
+		throw wrapFtsError(err, q);
+	}
+	const matches = rows.map((r): SessionMessageMatch => {
+		const thinkingOnly = !hasMark(r.text_snippet) && hasMark(r.thinking_snippet);
+		return {
+			message_id: r.message_id,
+			role: r.role,
+			timestamp: r.timestamp,
+			rank: r.rank,
+			snippet: pickSnippet(r),
+			field: thinkingOnly ? "content_thinking" : "content_text",
+		};
+	});
+	return { query: q, session_id: sessionId, matches: matches.slice(0, limit), omitted_by_limit: Math.max(0, matches.length - limit) };
 }
