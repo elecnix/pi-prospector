@@ -4,7 +4,11 @@ import { foldTerm } from "./tokenize.js";
  * Function words and chat filler in the two languages the corpus is written in.
  * A hand-written list, small on purpose: a word that carries a topic in some
  * session must stay a candidate, so a word is here only when it carries none in
- * any session. Tokens under three characters never reach the index, so the lists
+ * any session. That rule also keeps one language's list out of the other's
+ * vocabulary: `car`, `son`, `ton`, `par` and `sans` are French function words and
+ * English content words, so they stay out, and the inverse session count already
+ * pushes a French session's repeated `car` to the bottom. Tokens under three
+ * characters never reach the index, so the lists
  * hold no shorter word. Written with their accents; folded when loaded, because
  * the index holds folded terms.
  */
@@ -20,12 +24,12 @@ okay thanks thank sure maybe actually already anything everything something noth
 `;
 
 const FRENCH = `
-afin ainsi alors apres assez aucun aussi autre autres avant avec avoir beaucoup bien car cela celle celles celui ces cet
+afin ainsi alors apres assez aucun aussi autre autres avant avec avoir beaucoup bien cela celle celles celui ces cet
 cette ceux chaque chez comme comment dans dedans des depuis dessous dessus donc dont elle elles encore entre est
 etaient etait etant ete etes etre faire fait faut fois hors ici ils jamais jusqu laquelle les lequel leur leurs
-lors lorsque lui mais meme mes moins mon notre nous nos oui par parce pas peu peut plus plupart pour pourquoi
-puis quand que quel quelle quelles quels qui quoi sans sera seront ses sinon son sont sous sur tant tes toi
-ton tous tout toute toutes tres trop une uns vos votre vous deja donc voir veux veut voudrais merci
+lors lorsque lui mais meme mes moins mon notre nous nos oui parce pas peu peut plus plupart pour pourquoi
+puis quand que quel quelle quelles quels qui quoi sera seront ses sinon sont sous sur tant tes toi
+tous tout toute toutes tres trop une uns vos votre vous deja donc voir veux veut voudrais merci
 aux avais avait avaient avons avez ont ayant aurai auras aurait auraient aurons aurez auront
 soit soient suis sommes serai seras serait seraient serons serez etais etions etiez fus fut furent
 `;

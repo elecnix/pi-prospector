@@ -91,6 +91,16 @@ describe("keywordTerms: noise rules", () => {
 		assert.deepEqual(terms("open ~/文档/报告.pdf now"), ["now", "open"]);
 	});
 
+	it("keeps a word whole when its script writes vowels or tone as combining marks", () => {
+		assert.deepEqual(terms("किताब नमस्ते"), ["किताब", "नमस्ते"].sort());
+		assert.deepEqual(terms("كِتَاب"), ["كِتَاب"]);
+		assert.deepEqual(terms("שָׁלוֹם"), ["שָׁלוֹם"]);
+	});
+
+	it("drops a path whose segments are written with combining marks", () => {
+		assert.deepEqual(terms("open /home/user/किताब/नमस्ते.txt now"), ["now", "open"]);
+	});
+
 	it("keeps both words of a one-slash pair and a slash command's name", () => {
 		assert.deepEqual(terms("and/or then /prospect-sync"), ["and", "prospect", "sync", "then"]);
 	});

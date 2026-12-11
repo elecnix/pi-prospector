@@ -23,7 +23,7 @@ export const MAX_TERM_LENGTH = 40;
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
-const PATH_CHARS = "[\\p{L}\\p{N}_.@%+~-]";
+const PATH_CHARS = "[\\p{L}\\p{N}\\p{M}_.@%+~-]";
 /**
  * Every form a path or a link takes in prose: a URL with a scheme; a path of two
  * segments or more, absolute (`/a/b`), relative (`./a/b`, `../a/b`, `a/b/c`) or
@@ -37,7 +37,7 @@ const PATH = new RegExp(
 	[
 		"\\b[a-z][a-z0-9+.-]*:\\/\\/\\S+",
 		`(?:${PATH_CHARS}*\\/){2,}${PATH_CHARS}*`,
-		`${PATH_CHARS}*\\/[\\p{L}\\p{N}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}]{0,7}(?![\\p{L}\\p{N}])`,
+		`${PATH_CHARS}*\\/[\\p{L}\\p{N}\\p{M}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}\\p{M}]{0,7}(?![\\p{L}\\p{N}\\p{M}])`,
 	].join("|"),
 	"giu",
 );
@@ -46,7 +46,8 @@ const PATH = new RegExp(
 const HASH = /^(?=.*\d)[0-9a-f]{7,}$/;
 const NUMBER = /^\p{N}+$/u;
 const COMBINING_MARKS = /[̀-ͯ]+/g;
-const NOT_WORD = /[^\p{L}\p{N}]+/u;
+/** A word is letters, digits and the combining marks that belong to them (Devanagari matras, Arabic harakat, Hebrew points). The Latin accents were folded away already. */
+const NOT_WORD = /[^\p{L}\p{N}\p{M}]+/u;
 
 /** Lowercase and remove the Latin combining marks, so `Résumé` and `resume` are one term. */
 export function foldTerm(text: string): string {

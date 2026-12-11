@@ -16,6 +16,10 @@ describe("isStopword", () => {
 		for (const w of ["avait", "avaient", "avons", "avez", "ont", "aux", "soit", "soient", "suis", "serait", "aurait", "etais", "fut"]) assert.ok(isStopword(w), w);
 	});
 
+	it("leaves out a French function word that is also an English content word, so a session about cars can rank car", () => {
+		for (const w of ["car", "son", "ton", "par", "sans"]) assert.ok(!isStopword(w), w);
+	});
+
 	it("keeps content words, identifiers and a word that is a stopword in neither language", () => {
 		for (const w of ["lexicon", "frustration", "bm25", "sqlite", "analyzer", "prospect"]) assert.ok(!isStopword(w), w);
 	});
