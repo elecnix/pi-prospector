@@ -140,6 +140,10 @@ describe("keywordTerms: noise rules", () => {
 		assert.deepEqual(terms("open https://exemple.fr/café/menu?q=thé now"), ["now", "open"]);
 	});
 
+	it("drops a single-slash file path whose extension is long", () => {
+		assert.deepEqual(terms("open proj/my-rare-thing.properties and conf/site.gitattributes now"), ["and", "now", "open"]);
+	});
+
 	it("drops a path written in another script", () => {
 		assert.deepEqual(terms("open /home/пользователь/файл.txt now"), ["now", "open"]);
 		assert.deepEqual(terms("open ~/文档/报告.pdf now"), ["now", "open"]);

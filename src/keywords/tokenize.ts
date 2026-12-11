@@ -37,7 +37,7 @@ const PATH = new RegExp(
 	[
 		"\\b[a-z][a-z0-9+.-]*:\\/\\/\\S+",
 		`(?:${PATH_CHARS}*\\/){2,}${PATH_CHARS}*`,
-		`${PATH_CHARS}*\\/[\\p{L}\\p{N}\\p{M}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}\\p{M}]{0,7}(?![\\p{L}\\p{N}\\p{M}])`,
+		`${PATH_CHARS}*\\/[\\p{L}\\p{N}\\p{M}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}\\p{M}]{0,15}(?![\\p{L}\\p{N}\\p{M}])`,
 	].join("|"),
 	"giu",
 );
