@@ -46,6 +46,10 @@ describe("keywordTerms: noise rules", () => {
 		assert.deepEqual(terms("12345 2026 v2 python3"), ["python3"].sort());
 	});
 
+	it("drops numerals of every script, not only ASCII digits", () => {
+		assert.deepEqual(terms("١٢٣٤ ४५६७ ２０２６ ⅷⅷⅷ word"), ["word"]);
+	});
+
 	it("drops a git hash in short and full form, and a long hex digest", () => {
 		assert.deepEqual(terms("9ef724c 9ef724c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7 deadbeef00"), []);
 	});

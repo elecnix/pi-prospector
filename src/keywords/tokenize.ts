@@ -42,7 +42,7 @@ const PATH = new RegExp(
 
 /** A git hash or hex digest: seven or more hex digits, at least one of them a digit, so `defaced` stays a word. */
 const HASH = /^(?=.*\d)[0-9a-f]{7,}$/;
-const NUMBER = /^\d+$/;
+const NUMBER = /^\p{N}+$/u;
 const COMBINING_MARKS = /[̀-ͯ]+/g;
 const NOT_WORD = /[^\p{L}\p{N}]+/u;
 
