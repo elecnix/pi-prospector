@@ -16,6 +16,12 @@ describe("isStopword", () => {
 		for (const w of ["avait", "avaient", "avons", "avez", "ont", "aux", "soit", "soient", "suis", "serait", "aurait", "etais", "fut"]) assert.ok(isStopword(w), w);
 	});
 
+	it("recognises the whole present, imperfect, future, conditional and subjunctive of avoir and etre", () => {
+		const avoir = "avons avez ont avais avait avions aviez avaient aurai auras aura aurons aurez auront aurais aurait aurions auriez auraient aie aies ait ayons ayez aient ayant eut eurent";
+		const etre = "suis sommes etes sont etais etait etions etiez etaient serai seras sera serons serez seront serais serait serions seriez seraient sois soit soyons soyez soient fus fut fumes futes furent etant";
+		for (const w of `${avoir} ${etre}`.split(" ")) assert.ok(isStopword(w), w);
+	});
+
 	it("leaves out a French function word that is also an English content word, so a session about cars can rank car", () => {
 		for (const w of ["car", "son", "ton", "par", "sans"]) assert.ok(!isStopword(w), w);
 	});

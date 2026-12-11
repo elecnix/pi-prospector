@@ -27,7 +27,10 @@ const PATH_CHARS = "[\\p{L}\\p{N}\\p{M}_.@%+~-]";
 /**
  * Every form a path or a link takes in prose: a URL with a scheme; a path of two
  * segments or more, absolute (`/a/b`), relative (`./a/b`, `../a/b`, `a/b/c`) or
- * from home (`~/a/b`); and a single-slash path that names a file (`src/schema.ts`).
+ * from home (`~/a/b`); a single-slash path that names a file (`src/schema.ts`); and a
+ * Windows path, with a drive letter (`C:\Users\me`) or as a UNC share (`\\host\share`).
+ * A bare backslash path without either is not matched, because it cannot be told from
+ * an escape sequence (`first\nsecond`).
  * A single slash without a file extension (`and/or`, `/prospect-sync`) is two
  * words or a command, not a path, and stays. Segments are letters and digits of
  * any script, and the text is folded first, so an accent never ends a path early
@@ -37,6 +40,8 @@ const PATH = new RegExp(
 	[
 		"\\b[a-z][a-z0-9+.-]*:\\/\\/\\S+",
 		`(?:${PATH_CHARS}*\\/){2,}${PATH_CHARS}*`,
+		"\\b[a-z]:\\\\\\S*",
+		`\\\\\\\\${PATH_CHARS}+\\\\\\S*`,
 		`${PATH_CHARS}*\\/[\\p{L}\\p{N}\\p{M}_@%+~-]+\\.[\\p{L}][\\p{L}\\p{N}\\p{M}]{0,15}(?![\\p{L}\\p{N}\\p{M}])`,
 	].join("|"),
 	"giu",

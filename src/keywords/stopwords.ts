@@ -32,6 +32,7 @@ puis quand que quel quelle quelles quels qui quoi sera seront ses sinon sont sou
 tous tout toute toutes tres trop une uns vos votre vous deja donc voir veux veut voudrais merci
 aux avais avait avaient avons avez ont ayant aurai auras aurait auraient aurons aurez auront
 soit soient suis sommes serai seras serait seraient serons serez etais etions etiez fus fut furent
+avions aviez aura aurais aurions auriez aie aies ait ayons ayez aient eut eurent etes serais serions seriez sois soyons soyez fumes futes etant
 `;
 
 const words = (list: string): string[] => list.split(/\s+/).filter((w) => w.length > 0);

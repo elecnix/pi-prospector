@@ -144,6 +144,19 @@ describe("keywordTerms: noise rules", () => {
 		assert.deepEqual(terms("open proj/my-rare-thing.properties and conf/site.gitattributes now"), ["and", "now", "open"]);
 	});
 
+	it("drops a Windows path with a drive letter, in either case and with accents", () => {
+		assert.deepEqual(terms("open C:\\Users\\me\\app\\index.ts now"), ["now", "open"]);
+		assert.deepEqual(terms("open d:\\données\\résumé.pdf now"), ["now", "open"]);
+	});
+
+	it("drops a UNC path", () => {
+		assert.deepEqual(terms("open \\\\fileserver\\share\\report.txt now"), ["now", "open"]);
+	});
+
+	it("leaves a lone backslash escape alone, since it is not a path", () => {
+		assert.deepEqual(terms("first\\nsecond"), ["first", "nsecond"]);
+	});
+
 	it("drops a path written in another script", () => {
 		assert.deepEqual(terms("open /home/пользователь/файл.txt now"), ["now", "open"]);
 		assert.deepEqual(terms("open ~/文档/报告.pdf now"), ["now", "open"]);
