@@ -1,5 +1,7 @@
 import { COMMANDS, type ProspectCommand } from "./commands/registry.js";
 import { loadOnce } from "./lazy.js";
+import { getDbPath } from "./config.js";
+import { MCP_HELP, MCP_SUMMARY } from "./mcp/about.js";
 import { completeWithPiAi, importPiPackage } from "./pi-host.js";
 import type { ExtensionCommandContext, ModelRegistry, PiModel, ResolvedRequestAuth } from "./pi-stubs.js";
 
@@ -16,6 +18,9 @@ import type { ExtensionCommandContext, ModelRegistry, PiModel, ResolvedRequestAu
  */
 
 const PREFIX = "prospect-";
+
+/** The one CLI-only command: it serves a protocol on stdout, so it is not a slash command and not in the command table. */
+const MCP_COMMAND = "mcp";
 
 /** Each command under its CLI name: the slash command without the `prospect-` prefix. */
 const BY_NAME = new Map<string, ProspectCommand>(COMMANDS.map((command) => [command.name.slice(PREFIX.length), command]));
@@ -37,6 +42,7 @@ export async function main(argv: string[], options: CliOptions = {}): Promise<nu
 		console.log(usage());
 		return 0;
 	}
+	if (first.toLowerCase() === MCP_COMMAND) return rest.includes("--help") || rest.includes("-h") ? printCommandHelp(first) : runMcp();
 	const command = BY_NAME.get(first.toLowerCase());
 	if (!command) {
 		console.error(`Unknown command: ${first}\n\n${usage()}`);
@@ -94,7 +100,27 @@ async function sendReport(): Promise<void> {
 	await startup.sendWithOwnDb();
 }
 
+/**
+ * Serve session search over stdio. It neither asks the usage-report question
+ * nor sends a report, and it leaves `console.log` alone: stdout carries
+ * protocol frames only, so a failure goes to stderr.
+ */
+async function runMcp(): Promise<number> {
+	try {
+		const { serveSessionSearch } = await import("./mcp/server.js");
+		await serveSessionSearch(getDbPath());
+		return 0;
+	} catch (err) {
+		console.error(`prospect mcp: ${err instanceof Error ? err.message : String(err)}`);
+		return 1;
+	}
+}
+
 function printCommandHelp(name: string): number {
+	if (name.toLowerCase() === MCP_COMMAND) {
+		console.log(MCP_HELP);
+		return 0;
+	}
 	const command = BY_NAME.get(name.toLowerCase());
 	if (!command) {
 		console.error(`Unknown command: ${name}\n\n${usage()}`);
@@ -105,9 +131,12 @@ function printCommandHelp(name: string): number {
 }
 
 function usage(): string {
-	const names = [...BY_NAME.keys()];
-	const width = Math.max(...names.map((name) => name.length));
-	const lines = [...BY_NAME].map(([name, command]) => `  ${name.padEnd(width)}  ${firstSentence(command.description)}`);
+	const rows: Array<[string, string]> = [
+		...[...BY_NAME].map(([name, command]): [string, string] => [name, firstSentence(command.description)]),
+		[MCP_COMMAND, firstSentence(MCP_SUMMARY)],
+	];
+	const width = Math.max(...rows.map(([name]) => name.length));
+	const lines = rows.map(([name, summary]) => `  ${name.padEnd(width)}  ${summary}`);
 	return [
 		"Usage: prospect <command> [args]",
 		"",
