@@ -26,6 +26,8 @@ etaient etait etant ete etes etre faire fait faut fois hors ici ils jamais jusqu
 lors lorsque lui mais meme mes moins mon notre nous nos oui par parce pas peu peut plus plupart pour pourquoi
 puis quand que quel quelle quelles quels qui quoi sans sera seront ses sinon son sont sous sur tant tes toi
 ton tous tout toute toutes tres trop une uns vos votre vous deja donc voir veux veut voudrais merci
+aux avais avait avaient avons avez ont ayant aurai auras aurait auraient aurons aurez auront
+soit soient suis sommes serai seras serait seraient serons serez etais etions etiez fus fut furent
 `;
 
 const words = (list: string): string[] => list.split(/\s+/).filter((w) => w.length > 0);

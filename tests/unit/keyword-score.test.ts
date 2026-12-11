@@ -12,6 +12,10 @@ describe("isStopword", () => {
 		for (const w of ["pour", "avec", "dans", "etre", "ete", "deja", "tres", "cette"]) assert.ok(isStopword(w), w);
 	});
 
+	it("recognises the French auxiliaries in every common form, so a session that repeats them does not rank them", () => {
+		for (const w of ["avait", "avaient", "avons", "avez", "ont", "aux", "soit", "soient", "suis", "serait", "aurait", "etais", "fut"]) assert.ok(isStopword(w), w);
+	});
+
 	it("keeps content words, identifiers and a word that is a stopword in neither language", () => {
 		for (const w of ["lexicon", "frustration", "bm25", "sqlite", "analyzer", "prospect"]) assert.ok(!isStopword(w), w);
 	});

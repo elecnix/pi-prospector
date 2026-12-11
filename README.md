@@ -576,9 +576,9 @@ Print the keywords that set one session apart: terms it uses often that few othe
 
 A term scores high when this session repeats it and few other sessions hold it at all, so a word every session says ranks last. The score counts sessions, not messages: a term repeated across one session's many messages still ranks high. It reads the user and assistant text, and drops function words in English and French.
 
-Ranking is against the corpus as it stands now. `prospect sync` adds each message's terms to the index in the transaction that stores the message, so a session synced a moment ago has keywords at once and every other session's list moves with it. There is no rebuild and no refresh step. The first command after an upgrade builds the index from the stored messages once.
+Ranking is against the corpus as it stands now. `prospect sync` adds each message's terms to the index in the transaction that stores the message, so a session synced a moment ago has keywords at once and every other session's list moves with it. There is no rebuild and no refresh step. The first command that migrates the index after an upgrade, such as `prospect sync`, builds it from the stored messages once.
 
-This reads the index and never writes to it. A session id the index does not hold is an error.
+`prospect keywords` never migrates or writes: it opens the index read-only, and on an index from before the term index it stops and tells you to run `prospect sync`. A session id the index does not hold is an error.
 
 ### `/prospect-proposals [status] [--source pi|claude|codex|opencode|cline] [--session <id>]`
 
