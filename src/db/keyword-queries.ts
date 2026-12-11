@@ -44,7 +44,7 @@ export const SessionKeywords = Type.Object({
 	session_message_count: Type.Integer({ minimum: 0 }),
 	/** Sessions in the index: the corpus this session was ranked against. */
 	session_count: Type.Integer({ minimum: 0 }),
-	/** Terms of the session after the stop lists, before the limit cut the list. */
+	/** Terms of the session after the stop lists and the long-singleton rule, before the limit cut the list. */
 	terms_considered: Type.Integer({ minimum: 0 }),
 	keywords: Type.Array(Keyword),
 });

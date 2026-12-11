@@ -46,6 +46,37 @@ describe("keywordScore", () => {
 	});
 });
 
+describe("rankKeywords: a long word seen once", () => {
+	const LONG = "abcdefghijklmnop"; // 16 letters
+	const rank = (stats: Array<{ term: string; tf: number; sdf: number }>) => rankKeywords(stats, 100, 10);
+
+	it("drops a letters-only term of 16 or more letters seen once in a single session", () => {
+		assert.deepEqual(rank([{ term: LONG, tf: 1, sdf: 1 }, { term: "exitonceuploaded", tf: 1, sdf: 1 }, { term: "announcebuildmutation", tf: 1, sdf: 1 }]).keywords, []);
+	});
+
+	it("keeps the same term when the session uses it twice", () => {
+		assert.deepEqual(rank([{ term: LONG, tf: 2, sdf: 1 }]).keywords.map((k) => k.term), [LONG]);
+	});
+
+	it("keeps the same term when a second session holds it", () => {
+		assert.deepEqual(rank([{ term: LONG, tf: 1, sdf: 2 }]).keywords.map((k) => k.term), [LONG]);
+	});
+
+	it("keeps a term of 15 letters seen once in a single session", () => {
+		assert.equal(LONG.slice(1).length, 15);
+		assert.deepEqual(rank([{ term: LONG.slice(1), tf: 1, sdf: 1 }]).keywords.map((k) => k.term), [LONG.slice(1)]);
+	});
+
+	it("keeps a term of 16 characters that holds a digit", () => {
+		assert.deepEqual(rank([{ term: "abcdefghijklmno1", tf: 1, sdf: 1 }]).keywords.length, 1);
+	});
+
+	it("does not count the dropped term among the terms considered", () => {
+		const r = rank([{ term: LONG, tf: 1, sdf: 1 }, { term: "lexicon", tf: 1, sdf: 1 }]);
+		assert.equal(r.terms_considered, 1);
+	});
+});
+
 describe("rankKeywords", () => {
 	const rows = [
 		{ term: "common", tf: 40, sdf: 90 },

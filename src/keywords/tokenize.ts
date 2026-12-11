@@ -14,7 +14,7 @@
  */
 
 /** Moves whenever a rule below changes what a text yields. The migration rebuilds the term index on a move. */
-export const KEYWORD_RULES_VERSION = 1;
+export const KEYWORD_RULES_VERSION = 2;
 
 /** A token shorter than this is not a keyword. */
 export const MIN_TERM_LENGTH = 3;
@@ -45,6 +45,30 @@ const PATH = new RegExp(
 /** A git hash or hex digest: seven or more hex digits, at least one of them a digit, so `defaced` stays a word. */
 const HASH = /^(?=.*\d)[0-9a-f]{7,}$/;
 const NUMBER = /^\p{N}+$/u;
+
+/** Eight characters is where a mixed letters-and-digits token stops being an identifier like `sha256` and starts being a random id. */
+const OPAQUE_ID_LENGTH = 8;
+const HAS_LETTER = /\p{L}/u;
+const HAS_DIGIT = /\p{N}/u;
+/** A word followed by a few digits: `python312`, `typescript5`. A real identifier, however long. */
+const WORD_AND_VERSION = /^\p{L}{3,}\p{N}{1,4}$/u;
+
+/**
+ * The units a duration, a size or a length is written in: `8m05s`, `939ms`,
+ * `2mb`, `16px`. A number then a unit, once or in a run. A bare `70b` or `128k`
+ * is not here: a model size and a context size are things people search for.
+ */
+const MEASURE = /^(?:\d+(?:ns|us|ms|s|m|h|d|w|y|kib|mib|gib|tib|kb|mb|gb|tb|px|pt|rem|em|vh|vw|khz|mhz|ghz|hz))+$/;
+
+/**
+ * A token that mixes letters and digits, is eight characters or longer, and is not
+ * a word with a short version suffix: a base36, base62, cuid or nanoid. `sha256`,
+ * `es2022`, `k8s` and `gpt4` stay, being short, and so do `python312` and
+ * `typescript5`, being a word and a suffix.
+ */
+function isOpaqueId(word: string): boolean {
+	return word.length >= OPAQUE_ID_LENGTH && HAS_LETTER.test(word) && HAS_DIGIT.test(word) && !WORD_AND_VERSION.test(word);
+}
 const COMBINING_MARKS = /[̀-ͯ]+/g;
 /** A word is letters, digits and the combining marks that belong to them (Devanagari matras, Arabic harakat, Hebrew points). The Latin accents were folded away already. */
 const NOT_WORD = /[^\p{L}\p{N}\p{M}]+/u;
@@ -60,7 +84,7 @@ export function keywordTerms(text: string): Map<string, number> {
 	const words = foldTerm(text).replace(UUID, " ").replace(PATH, " ").split(NOT_WORD);
 	for (const word of words) {
 		if (word.length < MIN_TERM_LENGTH || word.length > MAX_TERM_LENGTH) continue;
-		if (NUMBER.test(word) || HASH.test(word)) continue;
+		if (NUMBER.test(word) || HASH.test(word) || MEASURE.test(word) || isOpaqueId(word)) continue;
 		counts.set(word, (counts.get(word) ?? 0) + 1);
 	}
 	return counts;

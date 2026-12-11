@@ -32,6 +32,60 @@ describe("keywordTerms: tokens", () => {
 	});
 });
 
+describe("keywordTerms: opaque identifiers", () => {
+	it("drops a base36 id, with and without a leading digit", () => {
+		assert.deepEqual(terms("kwdosywwm88aaaabmsshea 018brw841lgp83afu2dliqrq 0kqu5m8rriuvzgbcyfjj"), []);
+	});
+
+	it("drops a base62 id, whatever its case", () => {
+		assert.deepEqual(terms("Ab3Xy9Qz1LmN 7Kd2Pq9ZxW4vTn8Rb"), []);
+	});
+
+	it("drops a cuid and a cuid2", () => {
+		assert.deepEqual(terms("cl9ebq0ho000008lah7a9g2zb tz4a98xxat96iws9zmbrgj3a"), []);
+	});
+
+	it("drops a nanoid, and the opaque pieces of one that holds a hyphen or an underscore", () => {
+		assert.deepEqual(terms("V1StGXR8Z5jdHi6BmyT3x"), []);
+		assert.deepEqual(terms("V1StGXR8_Z5jdHi6B"), []);
+	});
+
+	it("drops the short opaque ids of eight and nine characters", () => {
+		assert.deepEqual(terms("b0bculp8s b3x37pm8y 012lvdvjnrxj7v9k3hiuu7ag"), []);
+	});
+
+	it("keeps an identifier of a word and a short digit suffix, long or short", () => {
+		assert.deepEqual(terms("bm25 fts5 sha256 es2022 utf8 k8s gpt4"), ["bm25", "es2022", "fts5", "gpt4", "k8s", "sha256", "utf8"]);
+		assert.deepEqual(terms("python312 typescript5 playwright1"), ["playwright1", "python312", "typescript5"]);
+	});
+
+	it("keeps a mixed token shorter than eight characters, even an interleaved one", () => {
+		assert.deepEqual(terms("x7k2m9q"), ["x7k2m9q"]);
+	});
+});
+
+describe("keywordTerms: durations and units", () => {
+	for (const form of ["8m05s", "11m57s", "1h30m", "414m", "939ms", "54s", "75m", "3m54s", "2mb", "16px"]) {
+		it(`drops ${form}`, () => {
+			assert.deepEqual(terms(`took ${form} total`), ["took", "total"]);
+		});
+	}
+
+	it("drops the other units of time, size and length it names", () => {
+		for (const form of ["20ns", "5us", "2h", "3d", "2w", "1y", "512kb", "4gb", "2tib", "12pt", "2em", "1rem", "100vh", "3ghz"]) {
+			assert.deepEqual(terms(`took ${form} total`), ["took", "total"], form);
+		}
+	});
+
+	it("keeps a word of three or more letters that merely holds these letters", () => {
+		assert.deepEqual(terms("msg mbps pxe hms smh kbd"), ["hms", "kbd", "mbps", "msg", "pxe", "smh"]);
+	});
+
+	it("keeps a number-and-letters token whose letters are not a unit", () => {
+		assert.deepEqual(terms("2fa 7b 70b 128k"), ["128k", "2fa", "70b"]);
+	});
+});
+
 describe("keywordTerms: noise rules", () => {
 	it(`drops tokens shorter than ${MIN_TERM_LENGTH} characters`, () => {
 		assert.deepEqual(terms("go to db id ok cat"), ["cat"]);
