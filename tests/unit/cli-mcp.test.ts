@@ -35,6 +35,7 @@ describe("prospect mcp in the CLI", () => {
 
 	it("is not a slash command: the command table does not carry it", async () => {
 		const { COMMANDS } = await import("../../src/commands/registry.js");
-		assert.equal(COMMANDS.some((c) => c.name === "prospect-mcp"), false);
+		// The table names commands with a `prospect-` prefix and the CLI strips it, so guard both spellings.
+		assert.deepEqual(COMMANDS.filter((c) => c.name === "mcp" || c.name === "prospect-mcp"), []);
 	});
 });

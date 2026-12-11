@@ -50,6 +50,14 @@ before(async () => {
 				"empty state illustrations, keyboard focus order, and the release checklist; webhook noted in passing",
 		})),
 	);
+	// Unrelated messages, so "webhook" is a rare term. FTS5 clamps a non-positive IDF to a
+	// near-zero constant, and a corpus where every message matches would pin the ranking on that.
+	await insertSession(db, "unrelated", "/tmp/unrelated.jsonl", "", "pi");
+	await insertMessages(
+		db,
+		"unrelated",
+		Array.from({ length: 200 }, (_, i) => ({ role: "user", text: `note ${i} about the release checklist and dialog spacing` })),
+	);
 	await db.prepare("UPDATE sessions SET project = 'alpha', name = 'Webhook retries' WHERE id = 'focused'").run();
 	await db.prepare("UPDATE sessions SET project = 'beta' WHERE id IN ('stray', 'long')").run();
 	await db.prepare("UPDATE sessions SET message_count = (SELECT COUNT(*) FROM messages WHERE session_id = sessions.id)").run();
@@ -187,6 +195,14 @@ describe("searchSessions over more matches than the candidate cap", () => {
 				}
 			});
 			await insertBulk();
+			await insertSession(big.db, "filler", "/tmp/filler.jsonl", "", "pi");
+			const insertFiller = big.db.transaction(async () => {
+				const stmt = big.db.prepare(
+					"INSERT INTO messages (id, session_id, source, timestamp, role, content_text) VALUES (?, 'filler', 'pi', '2026-01-01T00:00:00Z', 'user', ?)",
+				);
+				for (let i = 0; i < MAX_SESSION_CANDIDATES * 2; i++) await stmt.run(`filler-${i}`, `unrelated dashboard note ${i}`);
+			});
+			await insertFiller();
 			await insertMessages(big.db, "sharp", [
 				{ role: "user", text: "ledger" },
 				{ role: "assistant", text: "ledger ledger" },
