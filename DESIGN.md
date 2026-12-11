@@ -1129,6 +1129,8 @@ definitions.
   ranking input and never gates detection. It reads outcomes from the action
   stream, so a session whose calls and results could not be paired cannot be
   labelled **resolved**.
+- **Session keywords**: the terms that most set one session apart, each scored by how often the session uses it against how many sessions use it at all. A read, never a node: the score depends on the whole corpus, so it moves whenever a session is added, and a node would have to change with it. Its definition is a metric in the sense above, with the denominator "sessions in the index" and the measurement class **counted**. It reads user and assistant text only, and drops function words with a hand-written list in English and French.
+- **Term index**: two tables kept next to the full-text index and derived from `messages` alone. They hold each session's terms with a count, and each term's count of sessions. Sync updates them in the transaction that stores the messages, so they never need a refresh. They are index, not analysis: nothing in them is a judgement, and the migration rebuilds them from `messages` when they are missing or were written under other tokenizing rules.
 
 ### Proposals (the product)
 

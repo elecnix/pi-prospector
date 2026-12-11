@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { FIXTURES } from "./helpers.js";
 import { Check } from "typebox/value";
 import { main } from "../../src/cli.js";
+import { openAsyncDatabase } from "../../src/db/async-db.js";
 import { METRICS_PENDING } from "../../src/analyze/metrics/registry.js";
 import { fingerprintSchema } from "../../src/fingerprint/schema.js";
 import { collectContributors } from "../../src/fingerprint/registry.js";
@@ -71,7 +72,7 @@ describe("prospect CLI", () => {
 		const { code, out } = await capture([]);
 		assert.equal(code, 0);
 		assert.match(out, /Usage: prospect <command> \[args\]/);
-		for (const name of ["sync", "analyze", "stats", "leaks", "search", "viz"]) {
+		for (const name of ["sync", "analyze", "stats", "leaks", "search", "keywords", "viz"]) {
 			assert.match(out, new RegExp(`^  ${name} `, "m"), `usage lists ${name}`);
 		}
 	});
@@ -136,6 +137,30 @@ describe("prospect CLI", () => {
 		const bad = await capture(["fingerprint", "--source", "vim"]);
 		assert.equal(bad.code, 1);
 		assert.equal((await capture(["fingerprint", "--format", "xml"])).code, 1);
+	});
+
+	it("prints a synced session's keywords and fails for an unknown session or a missing id", async () => {
+		await capture(["sync"]);
+		const index = openAsyncDatabase(process.env["PROSPECTOR_DB_PATH"]!, { readonly: true });
+		let id: string;
+		try {
+			const row = (await index.prepare("SELECT session_id FROM session_terms GROUP BY session_id ORDER BY COUNT(*) DESC LIMIT 1").get()) as { session_id: string } | undefined;
+			assert.ok(row, "the synced fixtures hold at least one session with terms");
+			id = row.session_id;
+		} finally {
+			await index.close();
+		}
+		const shown = await capture(["keywords", id, "--limit", "3"]);
+		assert.equal(shown.code, 0, shown.err);
+		assert.match(shown.out, new RegExp(`^Keywords of session ${id}: top 3 of \\d+ terms`));
+		assert.equal(shown.out.split("\n").filter((l) => /^ +\d+\. /.test(l)).length, 3);
+
+		const unknown = await capture(["keywords", "no-such-session"]);
+		assert.equal(unknown.code, 1);
+		assert.match(unknown.err, /^prospect keywords: no session 'no-such-session'/);
+		const bare = await capture(["keywords"]);
+		assert.equal(bare.code, 1);
+		assert.match(bare.err, /Usage: prospect keywords/);
 	});
 
 	it("prints a command's error and warning notices to stderr, once each", async () => {

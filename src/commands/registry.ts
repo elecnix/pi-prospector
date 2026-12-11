@@ -204,6 +204,16 @@ export const COMMANDS: ProspectCommand[] = [
 		handler: (module) => module.prospectSearch,
 	}),
 	spec({
+		name: "prospect-keywords",
+		description:
+			"Show the keywords that most distinguish one session: terms it uses often that few other sessions use, ranked against every session in the index as it is now (a session synced a moment ago is already in it; no refresh step). " +
+			"Reads user and assistant text, drops stopwords in English and French. Each term shows its score, how often the session uses it, and how many sessions use it. " +
+			"Usage: prospect keywords <session-id> [--limit <n>] (default 50, at most 100). Reads only; an unknown session id is an error.",
+		readOnly: true,
+		load: () => import("./keywords.js"),
+		handler: (module) => module.prospectKeywords,
+	}),
+	spec({
 		name: "prospect-diff",
 		flag: "diff",
 		description:

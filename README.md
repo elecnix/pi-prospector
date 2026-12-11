@@ -570,6 +570,16 @@ This reads the graph and never writes to it: it renders what analysis has alread
 
 Print a summary of the database: sessions indexed, messages and tool results, sessions analysed, proposals by status (`open`/`applied`/`rejected`/`duplicate`), and analysis-graph totals (nodes, edges, runs, and a breakdown of nodes by kind).
 
+### `/prospect-keywords <session-id> [--limit N]`
+
+Print the keywords that set one session apart: terms it uses often that few other sessions use. Each line shows the term, its score, how many times the session uses it, and how many sessions use it. The default is 50 terms and the most is 100.
+
+A term scores high when this session repeats it and few other sessions hold it at all, so a word every session says ranks last. The score counts sessions, not messages: a term repeated across one session's many messages still ranks high. It reads the user and assistant text, and drops function words in English and French.
+
+Ranking is against the corpus as it stands now. `prospect sync` adds each message's terms to the index in the transaction that stores the message, so a session synced a moment ago has keywords at once and every other session's list moves with it. There is no rebuild and no refresh step. The first command after an upgrade builds the index from the stored messages once.
+
+This reads the index and never writes to it. A session id the index does not hold is an error.
+
 ### `/prospect-proposals [status] [--source pi|claude|codex|opencode|cline] [--session <id>]`
 
 List proposals, optionally filtered by status (`open`, `applied`, `rejected`, `duplicate`), by the coding harness that produced the session (`--source pi`, `--source claude` or `--source codex`), and/or scoped to a single session (`--session <id>`). Each group header shows the harness as `[Pi]`, `[Claude]` or `[Codex]`. Each row shows its status, a score label, target, title, summary, and full id — together with a ready-to-paste `prospect show <id>` hint (proposal ids are time-ordered, so short prefixes can collide; the full id is always unambiguous). If you have decided a proposal, the row also shows your latest **decision** (verdict, disposition, and rationale).
