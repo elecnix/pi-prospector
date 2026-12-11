@@ -1,0 +1,64 @@
+/**
+ * The terms of a text, for a session's keywords.
+ *
+ * A pure function over a string: no database, no model, no clock. The index of
+ * terms (`session_terms`, see `src/db/keyword-queries.ts`) stores what this
+ * returns, so the rules here are the structural noise filter only: a token that
+ * can never be a keyword (a number, a hash, a path) is dropped before it is
+ * stored, because there are as many of them as there are messages. A stopword
+ * is not structural: the stop lists change with the language of the corpus, so
+ * they apply when the keywords are ranked (`score.ts`) and a change to them
+ * needs no rebuild of the index.
+ *
+ * `KEYWORD_RULES_VERSION` names these rules. The index is rebuilt when it moves.
+ */
+
+/** Moves whenever a rule below changes what a text yields. The migration rebuilds the term index on a move. */
+export const KEYWORD_RULES_VERSION = 1;
+
+/** A token shorter than this is not a keyword. */
+export const MIN_TERM_LENGTH = 3;
+/** A token longer than this is a blob (base64, a minified line), not a word. */
+export const MAX_TERM_LENGTH = 40;
+
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+const PATH_CHARS = "[\\w.@%+~-]";
+/**
+ * Every form a path or a link takes in prose: a URL with a scheme; a path of two
+ * segments or more, absolute (`/a/b`), relative (`./a/b`, `../a/b`, `a/b/c`) or
+ * from home (`~/a/b`); and a single-slash path that names a file (`src/schema.ts`).
+ * A single slash without a file extension (`and/or`, `/prospect-sync`) is two
+ * words or a command, not a path, and stays.
+ */
+const PATH = new RegExp(
+	[
+		"\\b[a-z][a-z0-9+.-]*:\\/\\/\\S+",
+		`(?:${PATH_CHARS}*\\/){2,}${PATH_CHARS}*`,
+		`${PATH_CHARS}*\\/[\\w@%+~-]+\\.[A-Za-z][A-Za-z0-9]{0,7}\\b`,
+	].join("|"),
+	"gi",
+);
+
+/** A git hash or hex digest: seven or more hex digits, at least one of them a digit, so `defaced` stays a word. */
+const HASH = /^(?=.*\d)[0-9a-f]{7,}$/;
+const NUMBER = /^\d+$/;
+const COMBINING_MARKS = /[̀-ͯ]+/g;
+const NOT_WORD = /[^\p{L}\p{N}]+/u;
+
+/** Lowercase and remove the Latin combining marks, so `Résumé` and `resume` are one term. */
+export function foldTerm(text: string): string {
+	return text.toLowerCase().normalize("NFD").replace(COMBINING_MARKS, "");
+}
+
+/** The terms of `text` with how many times each occurs. */
+export function keywordTerms(text: string): Map<string, number> {
+	const counts = new Map<string, number>();
+	const words = foldTerm(text.replace(UUID, " ").replace(PATH, " ")).split(NOT_WORD);
+	for (const word of words) {
+		if (word.length < MIN_TERM_LENGTH || word.length > MAX_TERM_LENGTH) continue;
+		if (NUMBER.test(word) || HASH.test(word)) continue;
+		counts.set(word, (counts.get(word) ?? 0) + 1);
+	}
+	return counts;
+}

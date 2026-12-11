@@ -1,0 +1,89 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { isStopword } from "../../src/keywords/stopwords.js";
+import { keywordScore, rankKeywords, MAX_KEYWORDS, DEFAULT_KEYWORDS } from "../../src/keywords/score.js";
+
+describe("isStopword", () => {
+	it("recognises English function words", () => {
+		for (const w of ["the", "and", "with", "would", "because"]) assert.ok(isStopword(w), w);
+	});
+
+	it("recognises French function words, with and without their accents", () => {
+		for (const w of ["pour", "avec", "dans", "etre", "ete", "deja", "tres", "cette"]) assert.ok(isStopword(w), w);
+	});
+
+	it("keeps content words, identifiers and a word that is a stopword in neither language", () => {
+		for (const w of ["lexicon", "frustration", "bm25", "sqlite", "analyzer", "prospect"]) assert.ok(!isStopword(w), w);
+	});
+});
+
+describe("keywordScore", () => {
+	it("grows with term frequency but saturates", () => {
+		const s = (tf: number) => keywordScore(tf, 1, 100);
+		assert.ok(s(1) < s(2) && s(2) < s(5));
+		assert.ok(s(500) - s(50) < 0.1 * s(50), "past a few uses another repetition adds almost nothing");
+	});
+
+	it("falls as more sessions contain the term", () => {
+		assert.ok(keywordScore(3, 1, 100) > keywordScore(3, 10, 100));
+		assert.ok(keywordScore(3, 10, 100) > keywordScore(3, 100, 100));
+	});
+
+	it("is positive even for a term every session contains", () => {
+		assert.ok(keywordScore(3, 100, 100) > 0);
+	});
+
+	it("treats a session count below the term's own as the term's own, so the score stays finite and positive", () => {
+		assert.ok(Number.isFinite(keywordScore(3, 5, 2)) && keywordScore(3, 5, 2) > 0);
+	});
+});
+
+describe("rankKeywords", () => {
+	const rows = [
+		{ term: "common", tf: 40, sdf: 90 },
+		{ term: "rare", tf: 4, sdf: 1 },
+		{ term: "the", tf: 500, sdf: 100 },
+		{ term: "pour", tf: 80, sdf: 100 },
+		{ term: "medium", tf: 6, sdf: 12 },
+	];
+
+	it("ranks distinctive terms first, and a stopword never appears", () => {
+		const r = rankKeywords(rows, 100, 10);
+		assert.deepEqual(r.keywords.map((k) => k.term), ["rare", "medium", "common"]);
+	});
+
+	it("reports each term's score, tf, and sdf", () => {
+		const first = rankKeywords(rows, 100, 10).keywords[0]!;
+		assert.equal(first.term, "rare");
+		assert.equal(first.tf, 4);
+		assert.equal(first.sdf, 1);
+		assert.equal(first.score, keywordScore(4, 1, 100));
+	});
+
+	it("counts the terms it considered after the noise rules, not the terms it returned", () => {
+		const r = rankKeywords(rows, 100, 2);
+		assert.equal(r.keywords.length, 2);
+		assert.equal(r.terms_considered, 3);
+	});
+
+	it("breaks a score tie by term, in the same order every time", () => {
+		const tied = [
+			{ term: "zeta", tf: 2, sdf: 3 },
+			{ term: "alpha", tf: 2, sdf: 3 },
+			{ term: "mid", tf: 2, sdf: 3 },
+		];
+		const a = rankKeywords(tied, 50, 10).keywords.map((k) => k.term);
+		const b = rankKeywords([...tied].reverse(), 50, 10).keywords.map((k) => k.term);
+		assert.deepEqual(a, ["alpha", "mid", "zeta"]);
+		assert.deepEqual(b, a);
+	});
+
+	it("caps the limit at the maximum and rejects a limit below one", () => {
+		assert.equal(DEFAULT_KEYWORDS, 50);
+		assert.equal(MAX_KEYWORDS, 100);
+		const many = Array.from({ length: 300 }, (_, i) => ({ term: `term${String(i).padStart(3, "0")}`, tf: 2, sdf: 5 }));
+		assert.equal(rankKeywords(many, 50, 1000).keywords.length, MAX_KEYWORDS);
+		assert.throws(() => rankKeywords(many, 50, 0), /limit/);
+		assert.throws(() => rankKeywords(many, 50, 1.5), /limit/);
+	});
+});
