@@ -2,7 +2,8 @@ import { type AsyncDatabase } from "../db/async-db.js";
 import { insertMessageExtras, upsertSessionEvent } from "../db/extras-queries.js";
 import * as v8 from "node:v8";
 import { SyncFault, faultClassOf } from "./faults.js";
-import { getSessionRow, upsertSession, getCursor, updateCursor, updateMessageCount, insertMessage, countMessages, upsertBackgroundTask } from "../db/queries.js";
+import { getSessionRow, upsertSession, getCursor, updateCursor, updateMessageCount, insertMessage, countMessages, upsertBackgroundTask, type MessageInsert } from "../db/queries.js";
+import { indexSessionTerms } from "../db/keyword-queries.js";
 import type { DiscoverOptions } from "./scanner.js";
 import { ingestSubagentArtifacts } from "./subagent-artifacts.js";
 import type { SourceSyncSummary, SyncResult } from "../types.js";
@@ -152,9 +153,17 @@ export async function runSync(
 						// cursor. Messages it holds that the index lacks still insert, and a session the index
 						// has never seen is created from it so it is not lost.
 						if (!keepOnly) await upsertSession(db, parsed.session);
+						const stored: MessageInsert[] = [];
 						for (const m of parsed.messages) {
-							if (await insertMessage(db, m)) inserted++;
+							if (await insertMessage(db, m)) {
+								inserted++;
+								stored.push(m);
+							}
 						}
+						// The terms of the messages this batch stored join the term index in the same
+						// transaction, so a session's keywords and every other session's ranking move
+						// with the messages and need no rebuild. A message already stored is not counted again.
+						await indexSessionTerms(db, stored);
 						if (keepOnly) {
 							// The count is derived from the stored rows, not a field taken from the rebuild.
 							await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
