@@ -169,6 +169,18 @@ export const SESSION_TERM_STATS_SQL = `
 	  FROM session_terms t JOIN term_sessions c ON c.term = t.term
 	 WHERE t.session_id = ?`;
 
+/** A session's terms and counters. An index written before the term index existed has no such tables; say how to fix it. */
+async function readTermStats(db: AsyncDatabase, sessionId: string): Promise<TermStat[]> {
+	try {
+		return (await db.prepare(SESSION_TERM_STATS_SQL).all(sessionId)) as TermStat[];
+	} catch (err) {
+		if (err instanceof Error && /no such table: (session_terms|term_sessions)/.test(err.message)) {
+			throw new Error("the index has no term index yet; run `prospect sync` to build it, then try again");
+		}
+		throw err;
+	}
+}
+
 /**
  * The `limit` most distinctive terms of one session, ranked against every session
  * in the index as it stands now. Reads the session's own rows and one counter per
@@ -179,7 +191,7 @@ export async function sessionKeywords(db: AsyncDatabase, sessionId: string, limi
 	if (!Number.isInteger(limit) || limit < 1) throw new Error(`limit must be a positive integer, got ${limit}`);
 	const known = await db.prepare("SELECT 1 AS present FROM sessions WHERE id = ?").get(sessionId);
 	if (!known) throw new Error(`no session '${sessionId}' in the index (find one with \`prospect search\`)`);
-	const stats = (await db.prepare(SESSION_TERM_STATS_SQL).all(sessionId)) as TermStat[];
+	const stats = await readTermStats(db, sessionId);
 	const sessions = (await db.prepare("SELECT COUNT(*) AS n FROM sessions").get()) as { n: number };
 	const messages = (await db
 		.prepare(`SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role IN (${ROLE_LIST}) AND content_text IS NOT NULL`)

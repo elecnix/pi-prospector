@@ -323,6 +323,19 @@ describe("term index: migration", () => {
 	});
 });
 
+describe("term index: an index that predates it", () => {
+	it("names the command that builds it instead of the missing table", async () => {
+		const { db, close } = await tempDb();
+		try {
+			await session(db, "sa", ["alpha beta"]);
+			await db.exec("DROP TRIGGER session_terms_ai; DROP TABLE session_terms; DROP TABLE term_sessions;");
+			await assert.rejects(() => sessionKeywords(db, "sa"), /no term index yet; run `prospect sync`/);
+		} finally {
+			await close();
+		}
+	});
+});
+
 describe("term index: cost of one read", () => {
 	it("reads the session's rows by primary key and each term's counter by primary key, scanning nothing else", async () => {
 		const { db, close } = await tempDb();
