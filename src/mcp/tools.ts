@@ -11,6 +11,8 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 import type { AsyncDatabase } from "../db/async-db.js";
 import { searchSessions, searchWithinSession, MAX_SESSION_SEARCH_LIMIT, SESSION_SCORE_MESSAGES } from "../db/search-queries.js";
+import { sessionKeywords } from "../db/keyword-queries.js";
+import { DEFAULT_KEYWORDS, MAX_KEYWORDS } from "../keywords/score.js";
 import { HARNESS_SOURCES } from "../harness.js";
 import { QUERY_SYNTAX } from "./about.js";
 
@@ -37,6 +39,15 @@ export const SearchSessionMessagesArgs = Type.Object(
 	{ additionalProperties: false },
 );
 export type SearchSessionMessagesArgs = Static<typeof SearchSessionMessagesArgs>;
+
+export const SessionKeywordsArgs = Type.Object(
+	{
+		session_id: Type.String({ minLength: 1, description: "A session_id from a search_sessions result." }),
+		limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_KEYWORDS, description: `Most keywords to return (default ${DEFAULT_KEYWORDS}, at most ${MAX_KEYWORDS}).` })),
+	},
+	{ additionalProperties: false },
+);
+export type SessionKeywordsArgs = Static<typeof SessionKeywordsArgs>;
 
 export const ToolDefinition = Type.Object({
 	name: Type.String(),
@@ -69,6 +80,18 @@ export const SESSION_SEARCH_TOOLS: readonly ToolDefinition[] = [
 			"search_sessions result. Each match has the message id, role, timestamp, which field matched, and a snippet with " +
 			`matches wrapped in ⟦ ⟧. An unknown session_id is an error. ${QUERY_SYNTAX}`,
 		inputSchema: jsonSchema(SearchSessionMessagesArgs),
+	},
+	{
+		name: "session_keywords",
+		description:
+			"List the keywords that most set one session apart, best first: terms it uses often that few other sessions use. " +
+			"Take session_id from a search_sessions result, then read the keywords to see what the session is about, or to " +
+			"pick terms for a sharper search_session_messages query. Each keyword has its term, a score (higher is more distinctive), " +
+			"tf (how many times this session uses it) and sdf (how many sessions use it, this one included). " +
+			"A term every session uses ranks last. Ranked against every session in the index as it stands now, so the same " +
+			"session's keywords move as new sessions are synced. Reads user and assistant text, and drops function words " +
+			"in English and French. An unknown session_id is an error, and a session with no text yet returns an empty list.",
+		inputSchema: jsonSchema(SessionKeywordsArgs),
 	},
 ];
 
@@ -104,6 +127,10 @@ export async function callSessionSearchTool(db: AsyncDatabase, name: string, arg
 			case "search_session_messages": {
 				if (!Check(SearchSessionMessagesArgs, args)) return failure(argumentProblems(SearchSessionMessagesArgs, args));
 				return success(await searchWithinSession(db, args.session_id, args.query, { limit: args.limit }));
+			}
+			case "session_keywords": {
+				if (!Check(SessionKeywordsArgs, args)) return failure(argumentProblems(SessionKeywordsArgs, args));
+				return success(await sessionKeywords(db, args.session_id, args.limit));
 			}
 			default:
 				return failure(`unknown tool '${name}' (tools: ${SESSION_SEARCH_TOOLS.map((t) => t.name).join(", ")})`);
