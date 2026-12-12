@@ -100,6 +100,12 @@ describe("keywordTerms: timestamps and clock times", () => {
 		}
 	});
 
+	it("drops a path or a link that holds a date whole, and leaves no tail behind", () => {
+		assert.deepEqual(terms("see https://example.com/reports/2026-12-12/report now"), ["now", "see"]);
+		assert.deepEqual(terms("open logs/app-2026-12-12.log now"), ["now", "open"]);
+		assert.deepEqual(terms("open ./out/2026-12-12T05:09:49Z/summary.json now"), ["now", "open"]);
+	});
+
 	it("drops a clock time and an ordinal, which name no subject", () => {
 		for (const form of ["10am", "9pm", "1st", "2nd", "3rd", "4th", "21st"]) {
 			assert.deepEqual(terms(`on ${form} done`), ["done"], form);

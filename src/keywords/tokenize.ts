@@ -135,9 +135,10 @@ export function foldTerm(text: string): string {
 /** The terms of `text` with how many times each occurs. */
 export function keywordTerms(text: string): Map<string, number> {
 	const counts = new Map<string, number>();
-	// Paths, links and timestamps go first, on the text as written: a case boundary
-	// inside a path would break it in two, and a split inside a timestamp leaves fragments.
-	const plain = text.replace(UUID, " ").replace(ISO_DATETIME, " ").normalize("NFC").replace(PATH, " ");
+	// Ids, paths and links go first, on the text as written, and timestamps after them: a
+	// link or a path that holds a date is dropped whole, and a case boundary inside a path
+	// would break it in two. A split inside a timestamp leaves fragments, so it goes next.
+	const plain = text.replace(UUID, " ").normalize("NFC").replace(PATH, " ").replace(ISO_DATETIME, " ");
 	const words = foldTerm(plain.replace(WORD_RUN, splitCase)).split(NOT_WORD);
 	for (const word of words) {
 		if (word.length < MIN_TERM_LENGTH || word.length > MAX_TERM_LENGTH) continue;
