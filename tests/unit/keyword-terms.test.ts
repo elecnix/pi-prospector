@@ -72,7 +72,7 @@ describe("keywordTerms: durations and units", () => {
 	}
 
 	it("drops the other units of time, size and length it names", () => {
-		for (const form of ["20ns", "5us", "2h", "3d", "2w", "1y", "512kb", "4gb", "2tib", "12pt", "2em", "1rem", "100vh", "3ghz"]) {
+		for (const form of ["20ns", "5us", "2h", "3d", "2w", "1y", "512kb", "4gb", "2tib", "12pt", "2em", "1rem", "100vh", "3ghz", "1000x", "10x"]) {
 			assert.deepEqual(terms(`took ${form} total`), ["took", "total"], form);
 		}
 	});
@@ -83,6 +83,75 @@ describe("keywordTerms: durations and units", () => {
 
 	it("keeps a number-and-letters token whose letters are not a unit", () => {
 		assert.deepEqual(terms("2fa 7b 70b 128k"), ["128k", "2fa", "70b"]);
+	});
+});
+
+describe("keywordTerms: timestamps and clock times", () => {
+	it("drops every piece of an ISO timestamp, whatever its zone and precision", () => {
+		for (const stamp of ["2026-12-12T05:09:49Z", "2026-07-07T22:29:52.155Z", "2026-12-12T05:09", "2026-12-12 05:09:49", "2026-12-12T05:09:49+02:00", "2026-12-12T05:09:49-0500"]) {
+			assert.deepEqual(terms(`started ${stamp} done`), ["done", "started"], stamp);
+		}
+	});
+
+	it("drops a compact timestamp and the fragments an earlier split left in a stored text", () => {
+		assert.deepEqual(terms("backup 20261212T050949Z 20261212t0509 kept"), ["backup", "kept"]);
+		for (const fragment of ["15t03", "31t17", "t0709", "t20"]) {
+			assert.deepEqual(terms(`at ${fragment} done`), ["done"], fragment);
+		}
+	});
+
+	it("drops a clock time and an ordinal, which name no subject", () => {
+		for (const form of ["10am", "9pm", "1st", "2nd", "3rd", "4th", "21st"]) {
+			assert.deepEqual(terms(`on ${form} done`), ["done"], form);
+		}
+	});
+
+	it("drops a count of virtual cpus, a unit like the others", () => {
+		assert.deepEqual(terms("a 8vcpu box with 2vcpu"), ["box", "with"]);
+	});
+
+	it("keeps a word that merely starts like a clock time or an ordinal", () => {
+		assert.deepEqual(terms("amplifier stand third tank"), ["amplifier", "stand", "tank", "third"]);
+	});
+});
+
+describe("keywordTerms: token counts", () => {
+	it("drops a count of thousands that is no known context window", () => {
+		assert.deepEqual(terms("used 647k then 350k and 800k of 349k"), ["and", "then", "used"]);
+	});
+
+	it("keeps the context windows and model sizes people search for", () => {
+		assert.deepEqual(terms("8k 32k 128k 200k 70b 405b"), ["128k", "200k", "32k", "405b", "70b"]);
+	});
+});
+
+describe("keywordTerms: camelCase identifiers", () => {
+	it("splits a camelCase or PascalCase identifier into its words, not one flattened word", () => {
+		assert.deepEqual(terms("toOpenAIChatRequest"), ["chat", "open", "request"]);
+		assert.deepEqual(terms("TestUnbilledRefusalClosesAtKnownZero"), ["closes", "known", "refusal", "test", "unbilled", "zero"]);
+	});
+
+	it("splits an acronym from the word after it, and a trailing acronym from the word before", () => {
+		assert.deepEqual(terms("HTTPServer parseURL"), ["http", "parse", "server", "url"]);
+		assert.deepEqual(terms("contextKeySwitchKeyID"), ["context", "key", "switch"]);
+		assert.equal(keywordTerms("contextKeySwitchKeyID").get("key"), 2);
+	});
+
+	it("counts the words of an identifier with the words of the prose around it", () => {
+		assert.equal(keywordTerms("the refusal then refusalCharged then Refusal").get("refusal"), 3);
+	});
+
+	it("leaves a lowercase word and a capitalised word whole", () => {
+		assert.deepEqual(terms("Hello hello HELLO"), ["hello"]);
+		assert.equal(keywordTerms("Hello hello HELLO").get("hello"), 3);
+	});
+
+	it("splits a camelCase word in any script that has case", () => {
+		assert.deepEqual(terms("grandeÉcran"), ["ecran", "grande"]);
+	});
+
+	it("keeps a real long word whole", () => {
+		assert.deepEqual(terms("internationalization counterrevolutionary"), ["counterrevolutionary", "internationalization"]);
 	});
 });
 

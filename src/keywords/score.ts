@@ -23,8 +23,9 @@ export const DEFAULT_KEYWORDS = 50;
 export const MAX_KEYWORDS = 100;
 
 /**
- * A letters-only term this long, seen once in one session, is flattened camelCase
- * or a blob (`exitonceuploaded`), not a word. The rule is a ranking rule and not
+ * A letters-only term this long, seen once in one session, is a blob
+ * (`exitonceuploaded`), not a word. The tokenizer splits camelCase before it
+ * lowercases, so a flattened identifier no longer reaches this rule. The rule is a ranking rule and not
  * an index rule, like the stop lists, so changing it needs no rebuild. The cost:
  * a real long word that occurs once in the whole corpus is dropped too, and the
  * same word survives as soon as a second session holds it or the session uses it twice.
