@@ -14,7 +14,7 @@
  */
 
 /** Moves whenever a rule below changes what a text yields. The migration rebuilds the term index on a move. */
-export const KEYWORD_RULES_VERSION = 2;
+export const KEYWORD_RULES_VERSION = 3;
 
 /** A token shorter than this is not a keyword. */
 export const MIN_TERM_LENGTH = 3;
@@ -60,10 +60,59 @@ const WORD_AND_VERSION = /^\p{L}{3,}\p{N}{1,4}$/u;
 
 /**
  * The units a duration, a size or a length is written in: `8m05s`, `939ms`,
- * `2mb`, `16px`. A number then a unit, once or in a run. A bare `70b` or `128k`
+ * `2mb`, `16px`, `1000x`. A number then a unit, once or in a run. A bare `70b` or `128k`
  * is not here: a model size and a context size are things people search for.
  */
-const MEASURE = /^(?:\d+(?:ns|us|ms|s|m|h|d|w|y|kib|mib|gib|tib|kb|mb|gb|tb|px|pt|rem|em|vh|vw|khz|mhz|ghz|hz))+$/;
+const MEASURE = /^(?:\d+(?:ns|us|ms|s|m|h|d|w|y|kib|mib|gib|tib|kb|mb|gb|tb|px|pt|rem|em|vh|vw|khz|mhz|ghz|hz|vcpus?|x))+$/;
+
+/**
+ * An ISO 8601 date and time, however it is written: `2026-12-12T05:09:49Z`,
+ * `2026-07-07 22:29:52.155+02:00`, `2026-12-12T05:09`. Without this rule a split on
+ * the hyphens and colons leaves `12t05` behind. A bare date goes with it: its parts
+ * are numbers, so it never yielded a term, and one rule is simpler than two.
+ */
+const ISO_DATETIME = /\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?(?![\p{L}\p{N}])/giu;
+
+/**
+ * What a timestamp leaves once its separators are gone: a compact stamp
+ * (`20261212t050949z`), the day-and-hour of a stamp already split (`15t03`), or the
+ * hour and minute after a `t` (`t0709`). A letter `t` between digits, or in front of
+ * two to six of them, is a time of day and no subject.
+ */
+const TIMESTAMP_FRAGMENT = /^(?:\d{1,8}t\d{2,6}z?|t\d{2,6})$/;
+
+/** A clock time (`10am`) and an ordinal (`1st`, `22nd`): a number, written the way a person says it. */
+const CLOCK_OR_ORDINAL = /^\d{1,2}(?:am|pm)$|^\d+(?:st|nd|rd|th)$/;
+
+/**
+ * A count of thousands (`647k`, `350k`): tokens used, rows read, lines changed. The
+ * sizes people look for stay, being a short list that models and context windows
+ * really come in (`32k`, `128k`, `200k`); the rest of the counts are one session's.
+ */
+const THOUSANDS = /^(\d+)k$/;
+const CONTEXT_WINDOWS_K = new Set([4, 8, 16, 32, 64, 100, 128, 200, 256, 400, 512, 1000, 2000]);
+function isCount(word: string): boolean {
+	const m = THOUSANDS.exec(word);
+	return m !== null && !CONTEXT_WINDOWS_K.has(Number(m[1]));
+}
+
+/**
+ * The boundary inside a camelCase or PascalCase identifier: a lowercase letter
+ * then an uppercase one (`toOpen`), or the last capital of an acronym before a
+ * capitalised word (`HTTPServer`: `HTTP`, `Server`). Lowercasing first would
+ * flatten `toOpenAIChatRequest` into one long word that no other text uses.
+ */
+const CASE_BOUNDARY = /(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/gu;
+const WORD_RUN = /[\p{L}\p{M}\p{N}]+/gu;
+const HAS_ANY_DIGIT = /\p{N}/u;
+
+/**
+ * A run with a digit in it is left whole: `Ab3Xy9Qz1LmN` is a random id and not
+ * three words, and `isOpaqueId` decides what to do with it.
+ */
+function splitCase(run: string): string {
+	return HAS_ANY_DIGIT.test(run) ? run : run.replace(CASE_BOUNDARY, " ");
+}
 
 /**
  * A token that mixes letters and digits, is eight characters or longer, and is not
@@ -86,10 +135,15 @@ export function foldTerm(text: string): string {
 /** The terms of `text` with how many times each occurs. */
 export function keywordTerms(text: string): Map<string, number> {
 	const counts = new Map<string, number>();
-	const words = foldTerm(text).replace(UUID, " ").replace(PATH, " ").split(NOT_WORD);
+	// Ids, paths and links go first, on the text as written, and timestamps after them: a
+	// link or a path that holds a date is dropped whole, and a case boundary inside a path
+	// would break it in two. A split inside a timestamp leaves fragments, so it goes next.
+	const plain = text.replace(UUID, " ").normalize("NFC").replace(PATH, " ").replace(ISO_DATETIME, " ");
+	const words = foldTerm(plain.replace(WORD_RUN, splitCase)).split(NOT_WORD);
 	for (const word of words) {
 		if (word.length < MIN_TERM_LENGTH || word.length > MAX_TERM_LENGTH) continue;
 		if (NUMBER.test(word) || HASH.test(word) || MEASURE.test(word) || isOpaqueId(word)) continue;
+		if (TIMESTAMP_FRAGMENT.test(word) || CLOCK_OR_ORDINAL.test(word) || isCount(word)) continue;
 		counts.set(word, (counts.get(word) ?? 0) + 1);
 	}
 	return counts;
