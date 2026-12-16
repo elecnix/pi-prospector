@@ -44,6 +44,20 @@ export function isPiSessionFileName(fileName: string): boolean {
 	return piSessionIdFromFileName(fileName) !== null;
 }
 
+/**
+ * The start time pi's own file name records, as the header wrote it, or null when the name
+ * carries none. Pi writes both from one value: the session that started at
+ * `19:00:24.951Z` is stored as `2026-09-11T19-00-24-951Z_<uuid>.jsonl`. A name without the
+ * milliseconds is not one pi writes, so it records no start time.
+ */
+export function piSessionStartFromFileName(fileName: string): string | null {
+	if (!isPiSessionFileName(fileName)) return null;
+	// Case-blind like the name guard, so both read a name the same way.
+	const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_/i.exec(fileName);
+	if (!m) return null;
+	return `${m[1]!}T${m[2]!}:${m[3]!}:${m[4]!}.${m[5]!}Z`;
+}
+
 /** True when a path is a child run's session file: `session.jsonl` directly inside a `run-N` directory. */
 export function isChildRunSessionPath(filePath: string): boolean {
 	return path.basename(filePath) === "session.jsonl" && RUN_DIR_RE.test(path.basename(path.dirname(filePath)));

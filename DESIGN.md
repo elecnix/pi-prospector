@@ -87,6 +87,17 @@ roughly the order concepts build on one another.
   logs. A file no source names is never read, never becomes a session, and is
   never reported as a broken one. A new origin means a new source with its own
   shapes, never a wider match on the existing ones.
+- **Headerless session** — a Pi session file whose header line is missing, so its
+  first line is an entry. Pi writes a session's header as the first line of its
+  file, and writes the file's name, `<timestamp>_<uuid>.jsonl`, from the
+  session's own id and start time, so the name is a record of both wherever the
+  header has gone. Sync takes the id and the start time from the name and indexes
+  the entries that remain; what only the header held (the working directory, the
+  parent session, the tool manifest) stays unknown. The sync summary counts such a
+  file under `headersRecovered` and reports no error for it. A file whose name
+  carries no id (a child run's `session.jsonl`), whose first line is no entry, or
+  whose header line carries no id is not a headerless session: it fails with the
+  class `no-session-header`.
 - **Session unit** — what one source discovers and the sync loop keeps one
   cursor for. For a file-based source it is a file. For a source whose host
   keeps many sessions in one database (OpenCode) it is one session in that
