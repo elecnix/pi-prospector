@@ -96,7 +96,7 @@ export async function runSync(
 	// because cursors are keyed by file path.
 	const claimed = new Set<string>();
 	const summary = (source: string): SourceSyncSummary =>
-		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, wireAdded: 0, wireStoredWhole: 0, twinsLinked: 0, twinCopiesDropped: 0, twinCopiesKept: 0, errors: {} });
+		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, headersRecovered: 0, wireAdded: 0, wireStoredWhole: 0, twinsLinked: 0, twinCopiesDropped: 0, twinCopiesKept: 0, errors: {} });
 
 	// Every loaded adapter, not only the ones this run reads: a run that reads only a primary
 	// source still sweeps the copies a secondary source stored earlier.
@@ -167,6 +167,7 @@ export async function runSync(
 							sessionId = parsed.session.id;
 							existingBefore = await getSessionRow(db, sessionId);
 							rebuiltFile = Boolean(parsed.rebuilt);
+							if (parsed.headerRecovered) sum.headersRecovered++;
 						}
 						const isLast = parsed.lastBatch !== false;
 						// The host travels with the adapter, not with the transcript: a mirrored tree keeps

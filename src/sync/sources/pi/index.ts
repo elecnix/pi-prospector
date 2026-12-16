@@ -15,7 +15,7 @@ import { parseLine, extractSessionName } from "../../parser.js";
 import { resolveFork } from "../../forks.js";
 import { walkSessionDir } from "../../scanner.js";
 import { getSessionsDir } from "../../../config.js";
-import { RUN_DIR_RE, isChildRunSessionPath, isPiSessionFileName, parentKindOf, parentSessionFromRunPath, piSessionIdFromFileName } from "../../pi-naming.js";
+import { RUN_DIR_RE, isChildRunSessionPath, isPiSessionFileName, parentKindOf, parentSessionFromRunPath, piSessionIdFromFileName, piSessionStartFromFileName } from "../../pi-naming.js";
 
 export class PiFileSource implements SessionSourceAdapter {
 	readonly source = "pi";
@@ -56,6 +56,7 @@ export class PiFileSource implements SessionSourceAdapter {
 		let name: string | null = null;
 		let initialised = false;
 		let forksReported = 0;
+		let headerRecovered = false;
 
 		for await (const batch of lineBatches(disc.filePath)) {
 			if (!initialised) {
@@ -76,7 +77,19 @@ export class PiFileSource implements SessionSourceAdapter {
 					startedAt = parsed.header.timestamp ?? "";
 				}
 				if (!sessionId) {
-					throw new SyncFault("no-session-header", `No session header: ${disc.filePath}`);
+					// The file lost its header line, so its first line is an entry. Pi writes the
+					// file's name from the session's own id and start time, and writes a session
+					// under no other name, so a name that carries an id supplies both. What only
+					// the header held (cwd, parent, tool manifest) stays unknown. A name that
+					// carries no id, or a first line that is no entry, stays a read failure.
+					const fileName = path.basename(disc.filePath);
+					const named = piSessionIdFromFileName(fileName);
+					if (!named || !parsed || parsed.kind === "session") {
+						throw new SyncFault("no-session-header", `No session header: ${disc.filePath}`);
+					}
+					sessionId = named;
+					startedAt = piSessionStartFromFileName(fileName) ?? "";
+					headerRecovered = true;
 				}
 				// Resolve fork. The header names the parent as a *path*, and this column holds a
 				// session id everywhere else, so the resolved id is what gets stored. Reading
@@ -151,7 +164,10 @@ export class PiFileSource implements SessionSourceAdapter {
 				name,
 				tool_inventory: buildToolInventory(parsedHeader),
 			};
-			yield { session, messages, lastBatch: batch.last, processedCount: Math.max(end, resumeLine), processedTimestamp: disc.mtime, forksResolved: forksReported++ === 0 ? forksResolved : 0 };
+			// Both readings belong to the whole file and are reported on its first batch only.
+			const firstBatch = forksReported === 0;
+			forksReported++;
+			yield { session, messages, lastBatch: batch.last, headerRecovered: firstBatch && headerRecovered, processedCount: Math.max(end, resumeLine), processedTimestamp: disc.mtime, forksResolved: firstBatch ? forksResolved : 0 };
 		}
 	}
 }

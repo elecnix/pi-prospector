@@ -38,6 +38,11 @@ export interface ParsedSession {
 	rebuilt?: boolean;
 	/** For a batched read: true on the final batch of the file. */
 	lastBatch?: boolean;
+	/**
+	 * True when the file had no session header line and its session id and start time came
+	 * from the file name pi gave it (a headerless session; see DESIGN.md).
+	 */
+	headerRecovered?: boolean;
 	extras?: MessageExtrasInsert[];
 	events?: SessionEventInsert[];
 	/**
@@ -167,6 +172,7 @@ export async function collectBatches(batches: AsyncGenerator<ParsedSession>): Pr
 		out.forksResolved += b.forksResolved;
 		// `rebuilt` belongs to the whole file, so any batch that says so makes the collected read say so.
 		out.rebuilt = out.rebuilt || b.rebuilt;
+		out.headerRecovered = out.headerRecovered || b.headerRecovered;
 		out.lastBatch = b.lastBatch;
 	}
 	if (!out) throw new Error("a batched read yielded no batch");
