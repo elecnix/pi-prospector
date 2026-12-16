@@ -1,6 +1,5 @@
 import * as net from "node:net";
 import * as readline from "node:readline";
-import { parseExternResult } from "./variant-runner.js";
 
 /**
  * Host process for a variant program bound with the live-extern flag. The tool
@@ -40,7 +39,6 @@ function main(): void {
 		socket.write(JSON.stringify({ id, extern: call.extern, arg: call.arg }) + "\n");
 	});
 	rl.on("close", () => socket.end());
-	void parseExternResult;
 }
 
 main();

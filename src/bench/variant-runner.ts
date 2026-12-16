@@ -25,17 +25,22 @@ export function parseExternResult(line: string): unknown {
 
 export interface RunnerRunConfig {
 	bin: string;
-	/** The flag the variant tool uses to bind a live extern process; configurable because its name may change. */
+	/** The flag that binds a live extern process: `run -bind PROGRAM ARG... -- MODULE.OP ARG FILE...`. */
 	bindFlag: string;
-	/** Command and arguments of the host process that answers the extern calls. */
+	/** The host program and its arguments; each token goes on the command line after the bind flag. */
 	hostCommand: string[];
 	moduleOp: string;
 	argPath: string;
 	files: string[];
 }
 
+/**
+ * The command line for a bound run, in the form the variant tool's -bind flag
+ * takes: every token of the host command follows the flag, then `--`, then the
+ * module operator, its argument file, and the program files.
+ */
 export function buildRunnerArgs(cfg: RunnerRunConfig): string[] {
-	return ["run", cfg.bindFlag, cfg.hostCommand.join(" "), cfg.moduleOp, cfg.argPath, ...cfg.files];
+	return ["run", cfg.bindFlag, ...cfg.hostCommand, "--", cfg.moduleOp, cfg.argPath, ...cfg.files];
 }
 
 export interface VariantCallRequest {

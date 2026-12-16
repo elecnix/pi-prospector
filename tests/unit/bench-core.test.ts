@@ -253,8 +253,8 @@ describe("variant host line protocol", () => {
 		assert.throws(() => parseExternResult('{"other":1}'));
 	});
 
-	it("builds a run argument list with the configurable bind flag before the module", () => {
+	it("builds the bound run command line in the tool's `-bind PROGRAM ARG... --` form", () => {
 		const args = buildRunnerArgs({ bin: "variant-tool", bindFlag: "-bind", hostCommand: ["node", "host.js"], moduleOp: "Variant.run", argPath: "/tmp/arg.json", files: ["v.program"] });
-		assert.deepEqual(args, ["run", "-bind", "node host.js", "Variant.run", "/tmp/arg.json", "v.program"]);
+		assert.deepEqual(args, ["run", "-bind", "node", "host.js", "--", "Variant.run", "/tmp/arg.json", "v.program"]);
 	});
 });

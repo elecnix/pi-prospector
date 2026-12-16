@@ -7,6 +7,17 @@ import { randomUUID } from "node:crypto";
 import { buildRunnerArgs, parseExternResult, type RunnerRunConfig, type VariantContext, type VariantResult, type VariantRunner } from "./variant-runner.js";
 
 /**
+ * An extern name comes qualified from the tool (`Module.name`). The bench matches
+ * the final segment, so `Bench.model_call` and `model_call` both reach the model
+ * seam and `Bench.vale_check` reaches the Vale checker.
+ */
+export function matchesExtern(name: unknown, wanted: string): boolean {
+	if (typeof name !== "string") return false;
+	const tail = name.split(".").pop() ?? "";
+	return tail === wanted || name === wanted.replace("_", ".");
+}
+
+/**
  * The host process the variant tool spawns with its bind flag. It reads one
  * `{"extern": …, "arg": …}` line from stdin, forwards the call to the bench over
  * the socket named in `PROSPECT_BENCH_SOCKET`, and writes one `{"result": …}` line.
@@ -35,7 +46,7 @@ interface HostReply {
 
 /**
  * Run one variant program as an external process. The bench serves the
- * program's extern calls (`model.call`, `vale.check`) over a local socket, so
+ * program's extern calls (`model_call`, `vale_check`) over a local socket, so
  * every model call still goes through the recipe-keyed store and the wire store.
  */
 export class CommandVariantRunner implements VariantRunner {
@@ -89,12 +100,12 @@ export class CommandVariantRunner implements VariantRunner {
 		try {
 			const parsed = JSON.parse(line) as { id?: number; extern?: string; arg?: unknown };
 			id = typeof parsed.id === "number" ? parsed.id : 0;
-			if (parsed.extern === "model.call") {
+			if (matchesExtern(parsed.extern, "model_call")) {
 				const arg = parsed.arg as { modelId: string; system: string; staticInstructions: string; text: string; draw: number };
 				const result = await ctx.callModel({ modelId: arg.modelId, system: arg.system, staticInstructions: arg.staticInstructions, text: arg.text, draw: arg.draw ?? 0 });
 				return { id, result };
 			}
-			if (parsed.extern === "vale.check") {
+			if (matchesExtern(parsed.extern, "vale_check")) {
 				const arg = parsed.arg as { text: string };
 				return { id, result: await ctx.checkVale(arg.text) };
 			}

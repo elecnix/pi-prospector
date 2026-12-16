@@ -15,16 +15,19 @@ afterEach(() => {
 });
 
 /**
- * A stand-in variant tool: reads the argument file, starts the bound host command,
- * sends one model.call extern line, reads the result line, and prints the variant
- * result as JSON.
+ * A stand-in variant tool: parses `run -bind PROGRAM ARG... -- MODULE.OP ARG FILE...`,
+ * starts the bound host command, sends one qualified model_call extern line and one
+ * qualified vale_check line, reads both result lines, and prints the variant result
+ * as JSON.
  */
 const FAKE_TOOL = `import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 const args = process.argv.slice(2);
-const hostCommand = args[2];
-const arg = JSON.parse(fs.readFileSync(args[4], "utf8"));
-const host = spawn(hostCommand, { shell: true, stdio: ["pipe", "pipe", "inherit"] });
+const dash = args.indexOf("--");
+const hostProgram = args[2];
+const hostArgs = args.slice(3, dash);
+const arg = JSON.parse(fs.readFileSync(args[dash + 2], "utf8"));
+const host = spawn(hostProgram, hostArgs, { stdio: ["pipe", "pipe", "inherit"] });
 let buf = "";
 const lines = [];
 host.stdout.setEncoding("utf8").on("data", (c) => {
@@ -39,14 +42,14 @@ host.stdout.setEncoding("utf8").on("data", (c) => {
     process.exit(0);
   }
 });
-host.stdin.write(JSON.stringify({ extern: "model.call", arg: { modelId: "m1", system: "S", staticInstructions: "I", text: arg.text, draw: 0 } }) + "\\n");
-host.stdin.write(JSON.stringify({ extern: "vale.check", arg: { text: arg.text } }) + "\\n");
+host.stdin.write(JSON.stringify({ extern: "Variant.model_call", arg: { modelId: "m1", system: "S", staticInstructions: "I", text: arg.text, draw: 0 } }) + "\\n");
+host.stdin.write(JSON.stringify({ extern: "Variant.vale_check", arg: { text: arg.text } }) + "\\n");
 `;
 
 const VARIANT: VariantSpec = { name: "v-test", axes: {}, file: "v-test.program", writerModel: "m1", systemPrompt: "S", staticInstructions: "I", draws: 1, params: {} };
 
 describe("CommandVariantRunner", () => {
-	it("answers a variant's model.call and vale.check externs through the host bridge", async () => {
+	it("answers a variant's qualified model_call and vale_check externs through the host bridge", async () => {
 		const fake = path.join(tmp, "fake-tool.mjs");
 		fs.writeFileSync(fake, FAKE_TOOL);
 		const bin = path.join(tmp, "variant-tool");
@@ -68,6 +71,15 @@ describe("CommandVariantRunner", () => {
 		assert.equal(out.rewrite, "An invented text that is long enough for a test.");
 		assert.equal(calls.length, 1);
 		assert.equal((out.trace as { vale: boolean }).vale, true);
+	});
+
+	it("matches extern names with or without a module prefix", async () => {
+		const { matchesExtern } = await import("../../src/bench/command-runner.js");
+		assert.equal(matchesExtern("Variant.model_call", "model_call"), true);
+		assert.equal(matchesExtern("model_call", "model_call"), true);
+		assert.equal(matchesExtern("model.call", "model_call"), true);
+		assert.equal(matchesExtern("Bench.vale_check", "vale_check"), true);
+		assert.equal(matchesExtern("Bench.other", "model_call"), false);
 	});
 
 	it("parses the last JSON result line and refuses output without one", () => {
