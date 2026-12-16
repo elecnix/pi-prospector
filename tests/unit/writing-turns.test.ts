@@ -79,6 +79,16 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("keeps a double-quoted backtick substitution whole, its own quotes included", () => {
+		const [word] = shellStatements('echo "a `printf "%s" x` b"')[0]!.slice(1);
+		assert.deepEqual([word!.text, word!.subs], ['a `printf "%s" x` b', ['printf "%s" x']]);
+	});
+
+	it("ends a heredoc at its delimiter and a closing parenthesis only inside a substitution", () => {
+		const { heredocs } = splitHeredocs("cat > a.md <<'EOF'\nLine one.\nEOF) is not the end.\nLine three.\nEOF\ngh pr create --body-file a.md");
+		assert.equal(heredocs[0]!.body, "Line one.\nEOF) is not the end.\nLine three.");
+	});
+
 	it("reads a here-string as an operator whose word is the input, not a file", () => {
 		assert.deepEqual(shellStatements("cat <<< notes.md")[0]!.map((w) => [w.text, w.redirect]), [["cat", null], ["<<<", "<<<"], ["notes.md", null]]);
 	});
@@ -102,6 +112,10 @@ describe("shellStatements", () => {
 });
 
 describe("readShellCommand: gh", () => {
+	it("skips a gh api field named like an object property", () => {
+		assert.deepEqual(sent("gh api repos/o/r/issues -F constructor=x -f toString=y -f title=Fix"), [["issue_title", "Fix"]]);
+	});
+
 	it("reads standard input from a file redirection, a here-string, or a cat that also redirects", () => {
 		assert.deepEqual(consumerKeys("cat body.md 2>/dev/null | gh pr comment 1 -F -"), ["body.md"]);
 		assert.deepEqual(consumerKeys("cat < body.md | gh pr comment 1 -F -"), ["body.md"]);
@@ -323,6 +337,11 @@ describe("readerText", () => {
 describe("isProseLike and looksLikeCode", () => {
 	it("leaves an entity it does not know as written, even one named like an object property", () => {
 		assert.equal(readerText("<p>A &constructor; B &toString; C &amp; D</p>", "html").text, "A &constructor; B &toString; C & D");
+	});
+
+	it("judges an HTML page by its visible text", () => {
+		assert.equal(isProseLike("<p>The retry loop now stops after three attempts in a row.</p><p>Each attempt waits twice as long as the one before.</p>"), true);
+		assert.equal(isProseLike("<pre>The retry loop now stops after three attempts in a row.\nEach attempt waits twice as long as the one before.</pre>"), false);
 	});
 
 	it("counts a sentence that a hard wrap splits across lines", () => {
@@ -637,6 +656,17 @@ describe("isProseLike and docRole", () => {
 });
 
 describe("corpus output", () => {
+	it("keeps the node with the larger id when two nodes of a text share a creation time", async () => {
+		const [text] = texts(exchange("card_post", { title: "Ship it?" }));
+		const node = (id: string, content: WritingText): AnalysisNodeRow => ({ id, node_kind: "metric", content_json: JSON.stringify(content), created_at: "2026-10-01T10:00:00.000Z" }) as AnalysisNodeRow;
+		const revised = { ...text!, text: "Ship it now?" };
+		for (const nodes of [[node("n1", text!), node("n2", revised)], [node("n2", revised), node("n1", text!)]]) {
+			const ctx = { options: {}, ownNodes: Promise.resolve(nodes) } as unknown as AnalyzerOutputContext;
+			const [artifact] = await writingTurnsAnalyzer.outputs![0]!.render(ctx);
+			assert.deepEqual(artifact!.content.split("\n").filter(Boolean).map((l) => (JSON.parse(l) as WritingText).text), ["Ship it now?"]);
+		}
+	});
+
 	it("skips error nodes and still writes the texts", async () => {
 		const [text] = texts(exchange("card_post", { title: "Ship it?" }));
 		const node = (kind: string, content: unknown): AnalysisNodeRow => ({ node_kind: kind, content_json: JSON.stringify(content), created_at: "2026-10-01T10:00:00.000Z" }) as AnalysisNodeRow;

@@ -102,8 +102,8 @@ const corpusOutput: AnalyzerOutput = {
 		if (distinctOption !== "true" && distinctOption !== "false") throw new Error(`distinct must be 'true' or 'false', got '${distinctOption}'`);
 		const distinct = distinctOption === "true";
 		// A text whose evidence changed has a newer node under the same text id:
-		// keep the newest one per text.
-		const newest = new Map<string, { created: string; text: WritingText }>();
+		// keep the newest one per text, and of two made at once the larger id.
+		const newest = new Map<string, { created: string; id: string; text: WritingText }>();
 		for (const node of await ctx.ownNodes) {
 			// A unit whose analysis failed leaves an error node, which holds no text.
 			if (node.node_kind === "error") continue;
@@ -111,7 +111,9 @@ const corpusOutput: AnalyzerOutput = {
 			if (!Check(WritingText, parsed)) continue;
 			const text = parsed;
 			const held = newest.get(text.text_id);
-			if (!held || node.created_at > held.created) newest.set(text.text_id, { created: node.created_at, text });
+			if (!held || node.created_at > held.created || (node.created_at === held.created && node.id > held.id)) {
+				newest.set(text.text_id, { created: node.created_at, id: node.id, text });
+			}
 		}
 		const texts = [...newest.values()]
 			.map((e) => e.text)

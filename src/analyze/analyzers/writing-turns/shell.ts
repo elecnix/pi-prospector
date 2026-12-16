@@ -71,7 +71,8 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 	let i = 0;
 	while (i < lines.length) {
 		const line = lines[i]!;
-		const pending: Array<{ index: number; delimiter: string; stripTabs: boolean; expands: boolean }> = [];
+		// `inSubstitution`: the operator sat inside `$(`, so a line `EOF)` also ends the body.
+		const pending: Array<{ index: number; delimiter: string; stripTabs: boolean; expands: boolean; inSubstitution: boolean }> = [];
 		let rebuilt = "";
 		for (let p = 0; p < line.length; p++) {
 			const top = stack[stack.length - 1]!;
@@ -145,7 +146,7 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 				const parsed = readDelimiter(line, p + 2);
 				if (parsed) {
 					const index = heredocs.length + pending.length;
-					pending.push({ index, ...parsed.delimiter });
+					pending.push({ index, ...parsed.delimiter, inSubstitution: stack.slice(1).some((f) => f.kind === "sh") });
 					rebuilt += `<<__HD${index}__`;
 					p = parsed.end - 1;
 					continue;
@@ -164,7 +165,7 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 					i++;
 					break;
 				}
-				if (cmp.startsWith(`${h.delimiter})`)) {
+				if (h.inSubstitution && cmp.startsWith(`${h.delimiter})`)) {
 					// The rest of the line closes the substitution and is command text again.
 					lines[i] = cmp.slice(h.delimiter.length);
 					break;
@@ -247,7 +248,12 @@ function doubleQuoteEnd(s: string, start: number): number {
 		const ch = s[i]!;
 		if (ch === "\\") i++;
 		else if (ch === "$" && s[i + 1] === "(") i = substitutionEnd(s, i + 2);
-		else if (ch === '"') return i;
+		else if (ch === "`") {
+			// A backtick substitution may hold quotes of its own.
+			const close = s.indexOf("`", i + 1);
+			if (close < 0) return s.length;
+			i = close;
+		} else if (ch === '"') return i;
 	}
 	return s.length;
 }

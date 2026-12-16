@@ -314,7 +314,7 @@ export function readShellCommand(command: string): ShellReading {
 		const kinds = ghApiKinds(endpoint, method, fields.map((f) => f.name), input !== null);
 		if (!kinds) return;
 		for (const f of fields) {
-			const kind = kinds[f.name];
+			const kind = Object.hasOwn(kinds, f.name) ? kinds[f.name] : undefined;
 			if (!kind) continue;
 			const value: Value = f.typed && f.word.text.startsWith("@") ? fileValue({ ...f.word, text: f.word.text.slice(1) }) : valueOf(f.word);
 			emitText(kind, f.name, value, stdin, formatOfKind(kind));

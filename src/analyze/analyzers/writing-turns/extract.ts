@@ -85,6 +85,9 @@ function decodeEntities(text: string): string {
 /** Elements a browser never shows. */
 const HTML_HIDDEN_ELEMENTS = /<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 
+/** A block element, which marks a text as HTML even without a page around it. */
+const HTML_BLOCK_MARKUP = /<(?:p|div|pre|h[1-6]|li|ul|ol|table|section|article|blockquote|br)\b[^>]*>/i;
+
 /** A preformatted block, which a reader sees line for line as written. */
 const HTML_PRE = /<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi;
 
@@ -180,7 +183,10 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
 export function isProseLike(text: string): boolean {
 	if (parseJsonObject(text) !== null) return false;
 	if (/^\s*#!/.test(text)) return false;
-	const prose = dropFences(text.replace(/\r\n?/g, "\n")).text;
+	// Markup is judged by what a browser shows, with its `<pre>` blocks fenced and then left out.
+	const normalized = text.replace(/\r\n?/g, "\n");
+	const marked = looksLikeHtml(normalized) || HTML_BLOCK_MARKUP.test(normalized);
+	const prose = dropFences(marked ? htmlText(normalized).text : normalized).text;
 	if (looksLikeCode(prose)) return false;
 	// A sentence may run across a hard wrap, but not across a blank line, a list item or a heading.
 	const sentences = prose.match(/[A-Za-z](?:[^.!?\n]|\n(?![ \t]*(?:\n|$|[-*+>#|]|\d+[.)]\s))){24,}[.!?](?=\s|$)/g) ?? [];
