@@ -1,8 +1,8 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { tempDb, type TempDb } from "./helpers.js";
-import { putWireRecord, readWireRecord } from "../../src/sync/wire-store.js";
-import { wireStats } from "../../src/db/wire-queries.js";
+import { putWireRecord, readWireRecord, WIRE_MAX_DEPTH } from "../../src/sync/wire-store.js";
+import { wireRecordIdsWithPrefix, wireStats } from "../../src/db/wire-queries.js";
 import { runSync } from "../../src/sync/index.js";
 import type { SessionSourceAdapter, ParsedSession } from "../../src/sync/adapter.js";
 import type { WireRecordInsert } from "../../src/db/wire-queries.js";
@@ -115,6 +115,19 @@ describe("putWireRecord / readWireRecord", () => {
 		assert.ok(Math.max(...depths.map((d) => d.depth)) <= 3);
 		assert.ok(depths.filter((d) => d.depth === 0).length >= 2);
 		for (let i = 0; i < 10; i++) assert.ok((await readWireRecord(t.db, String(i + 1)))?.equals(turnRequest(i)));
+	});
+
+	it("never builds a chain deeper than the store's limit, whatever depth a caller asks for", async () => {
+		for (let i = 0; i < 80; i++) await putWireRecord(t.db, record(String(i + 1), turnRequest(i)), { maxDepth: 1000 });
+		const deepest = (await t.db.prepare("SELECT max(depth) AS d FROM wire_records").get()) as { d: number };
+		assert.ok(deepest.d <= WIRE_MAX_DEPTH, `depth ${deepest.d}`);
+		for (const i of [0, 40, 79]) assert.ok((await readWireRecord(t.db, String(i + 1)))?.equals(turnRequest(i)));
+	});
+
+	it("lists every id that starts with a prefix, whatever characters follow it", async () => {
+		for (const id of ["s:r:1", "s:r:\u{1F642}", "s:r:\uFFFF", "s:r;x", "s:q:9"]) await putWireRecord(t.db, record(id, turnRequest(1)));
+		assert.deepEqual([...(await wireRecordIdsWithPrefix(t.db, "s:r:"))].sort(), ["s:r:1", "s:r:\u{1F642}", "s:r:\uFFFF"].sort());
+		assert.equal((await wireRecordIdsWithPrefix(t.db, "")).size, 5);
 	});
 
 	it("refuses to rebuild a record whose block was altered", async () => {

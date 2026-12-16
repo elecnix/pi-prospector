@@ -69,6 +69,16 @@ function remember(db: AsyncDatabase, id: string, composed: Composed): void {
 	while (c.size > LAYOUT_CACHE_SIZE) c.delete(c.keys().next().value as string);
 }
 
+/** Whether the pieces concatenate to the body, byte for byte, so a layout of them can rebuild it. */
+function cutIsExact(pieces: readonly WirePiece[], body: Buffer): boolean {
+	let at = 0;
+	for (const p of pieces) {
+		if (at + p.bytes.length > body.length || !body.subarray(at, at + p.bytes.length).equals(p.bytes)) return false;
+		at += p.bytes.length;
+	}
+	return at === body.length;
+}
+
 function sha256(bytes: Uint8Array): Buffer {
 	return createHash("sha256").update(bytes).digest();
 }
@@ -93,7 +103,8 @@ async function composedLayout(db: AsyncDatabase, id: string): Promise<Composed |
 			throw new Error(`wire store: record ${id} extends ${cur}, which the store does not hold`);
 		}
 		rows.push(row);
-		if (rows.length > WIRE_MAX_DEPTH * 4) throw new Error(`wire store: record ${id} has a chain of parents longer than ${WIRE_MAX_DEPTH * 4}`);
+		// A write never puts a record deeper than WIRE_MAX_DEPTH, so a longer walk is a corrupt chain.
+		if (rows.length > WIRE_MAX_DEPTH + 1) throw new Error(`wire store: record ${id} has a chain of parents longer than ${WIRE_MAX_DEPTH + 1}`);
 		cur = row.parent_id;
 	}
 	let pieces: LayoutPiece[] = base?.pieces ?? [];
@@ -151,33 +162,38 @@ async function chooseParent(
  * Store one recorded body. A record whose id the store holds is not stored again,
  * so a source can hand the same record to every sync.
  *
- * The record's layout is read back from the database and composed before the call
- * returns: when it does not compose to the body's own pieces, the record is stored
- * again as one block of the whole body, so a fault in the graph never loses a body.
+ * The body's pieces must concatenate to the body, and the record's layout is read
+ * back from the database and composed before the call returns. When either check
+ * fails, the record is stored as one block of the whole body instead, so a fault in
+ * the cut or in the graph never loses a body.
  */
 export async function putWireRecord(db: AsyncDatabase, rec: WireRecordInsert, opts: PutWireOptions = {}): Promise<PutWireResult> {
 	if (await hasWireRecord(db, rec.id)) return "exists";
 	const bytes = Buffer.from(rec.bytes.buffer, rec.bytes.byteOffset, rec.bytes.byteLength);
-	const pieces = splitWire(bytes, opts);
-	const keys = pieces.map(pieceKey);
-	const sizes = pieces.map((p) => p.bytes.length);
-	await storeBlocks(db, pieces);
-
-	const parent = await chooseParent(db, rec.chain, keys, sizes, opts.maxDepth ?? WIRE_MAX_DEPTH);
-	const head = parent?.head ?? 0;
-	const tail = parent?.tail ?? 0;
-	const { codec, data } = compressWire(encodeLayout(pieces.slice(head, pieces.length - tail).map(layoutPiece)));
 	const digest = sha256(bytes);
 	const meta = { id: rec.id, session_id: rec.session_id, source: rec.source, kind: rec.kind, chain: rec.chain, timestamp: rec.timestamp, size: bytes.length, sha256: digest };
-	await insertWireRecord(db, { ...meta, parent_id: parent?.id ?? null, keep_head: head, keep_tail: tail, piece_count: pieces.length, depth: parent ? parent.depth + 1 : 0, codec, layout: data });
+	const pieces = splitWire(bytes, opts);
 
-	cacheFor(db).delete(rec.id);
-	const composed = await composedLayout(db, rec.id);
-	if (composed && composed.keys.length === keys.length && composed.keys.every((k, i) => k === keys[i])) return "stored";
+	if (cutIsExact(pieces, bytes)) {
+		const keys = pieces.map(pieceKey);
+		const sizes = pieces.map((p) => p.bytes.length);
+		await storeBlocks(db, pieces);
+		// A caller may ask for shorter chains, never for longer ones: the reader walks at most WIRE_MAX_DEPTH parents.
+		const maxDepth = Math.max(1, Math.min(opts.maxDepth ?? WIRE_MAX_DEPTH, WIRE_MAX_DEPTH));
+		const parent = await chooseParent(db, rec.chain, keys, sizes, maxDepth);
+		const head = parent?.head ?? 0;
+		const tail = parent?.tail ?? 0;
+		const { codec, data } = compressWire(encodeLayout(pieces.slice(head, pieces.length - tail).map(layoutPiece)));
+		await insertWireRecord(db, { ...meta, parent_id: parent?.id ?? null, keep_head: head, keep_tail: tail, piece_count: pieces.length, depth: parent ? parent.depth + 1 : 0, codec, layout: data });
 
-	// The graph did not give the body back: keep the body whole instead.
-	cacheFor(db).delete(rec.id);
-	await deleteWireRecord(db, rec.id);
+		cacheFor(db).delete(rec.id);
+		const composed = await composedLayout(db, rec.id);
+		if (composed && composed.keys.length === keys.length && composed.keys.every((k, i) => k === keys[i])) return "stored";
+		cacheFor(db).delete(rec.id);
+		await deleteWireRecord(db, rec.id);
+	}
+
+	// The cut or the graph did not give the body back: keep the body whole instead.
 	const whole: WirePiece[] = bytes.length === 0 ? [] : [{ kind: "block", hash: digest, bytes }];
 	await storeBlocks(db, whole);
 	const layout = compressWire(encodeLayout(whole.map(layoutPiece)));

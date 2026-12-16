@@ -57,10 +57,27 @@ export async function hasWireRecord(db: AsyncDatabase, id: string): Promise<bool
 	return (await db.prepare("SELECT 1 FROM wire_records WHERE id = ?").get(id)) !== undefined;
 }
 
+/** The least string above every string that starts with `prefix`, or undefined when there is none. */
+function prefixEnd(prefix: string): string | undefined {
+	const points = [...prefix];
+	while (points.length > 0) {
+		const last = points.pop()!.codePointAt(0)!;
+		if (last === 0x10ffff) continue;
+		// The surrogate range holds no character, so U+D7FF is followed by U+E000.
+		return points.join("") + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
+	}
+	return undefined;
+}
+
 /** The ids of every stored record whose id starts with `prefix`, for a source that checks what it already holds. */
 export async function wireRecordIdsWithPrefix(db: AsyncDatabase, prefix: string): Promise<Set<string>> {
-	// A range over the primary key: every id that starts with the prefix sorts between it and the prefix with its last character raised.
-	const rows = (await db.prepare("SELECT id FROM wire_records WHERE id >= ? AND id < ?").all(prefix, prefix + "￿")) as Array<{ id: string }>;
+	// A range over the primary key. SQLite compares text by its UTF-8 bytes, which order
+	// as code points do, so every id that starts with the prefix sorts below the prefix
+	// with its last code point raised, and no other id does.
+	const end = prefixEnd(prefix);
+	const rows = (await (end === undefined
+		? db.prepare("SELECT id FROM wire_records WHERE id >= ?").all(prefix)
+		: db.prepare("SELECT id FROM wire_records WHERE id >= ? AND id < ?").all(prefix, end))) as Array<{ id: string }>;
 	return new Set(rows.map((r) => r.id));
 }
 

@@ -162,11 +162,15 @@ class Cutter {
 			this.leaf(s, e);
 			return;
 		}
+		// The container's opening glue may extend the last piece rather than push one,
+		// so the rollback restores that piece as well as the count.
 		const mark = this.pieces.length;
+		const markLast = this.pieces[mark - 1];
 		const markGlue = this.lastIsGlue;
 		if (!this.members(s, e, open === OPEN_OBJECT, nesting)) {
 			// The container did not read as JSON: keep it whole rather than guess.
 			this.pieces.length = mark;
+			if (markLast) this.pieces[mark - 1] = markLast;
 			this.lastIsGlue = markGlue;
 			this.leaf(s, e);
 		}
@@ -299,7 +303,9 @@ export function decodeLayout(buf: Buffer): LayoutPiece[] {
 		} else if (tag === TAG_LITERAL) {
 			let len = 0;
 			let scale = 1;
-			for (;;) {
+			for (let n = 0; ; n++) {
+				// Seven bytes carry 49 bits, more than any buffer holds; a longer length is corrupt.
+				if (n === 7) throw new Error("wire layout: literal length too long");
 				const c = buf[i++];
 				if (c === undefined) throw new Error("wire layout: truncated literal length");
 				len += (c & 0x7f) * scale;

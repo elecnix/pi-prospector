@@ -59,6 +59,20 @@ describe("splitWire", () => {
 		assert.ok(aBlock && !aBlock.bytes.includes(Buffer.from("bbbb")));
 	});
 
+	it("gives the input back when a container that follows glue turns out not to be JSON", () => {
+		const inner = '"' + "a".repeat(3000) + '"';
+		const bodies = [
+			'{"k":[' + inner + "}}",
+			'{"k":[' + inner + "," + inner + "}}",
+			'{"a":1,"k":{"x":' + inner + "]}",
+			'[[' + inner + "}," + inner + "]",
+			'{"k":[' + inner + "," + '{"z":' + inner + "]]}",
+		];
+		for (const s of bodies) {
+			for (const opts of [{ splitBytes: 1024, blockBytes: 256 }, {}]) assert.equal(joined(split(Buffer.from(s), opts)).toString(), s, s.slice(0, 12));
+		}
+	});
+
 	it("treats malformed or non-JSON input as one piece", () => {
 		for (const s of ['{"unterminated": ["x", ' + "y".repeat(3000), "data: " + "q".repeat(3000)]) {
 			const pieces = splitWire(Buffer.from(s));
@@ -96,6 +110,11 @@ describe("commonEnds", () => {
 });
 
 describe("layout encoding", () => {
+	it("rejects a literal length too long to be real", () => {
+		assert.throws(() => decodeLayout(Buffer.from([0x02, ...new Array<number>(150).fill(0x80), 0x00])), /wire layout/);
+		assert.throws(() => decodeLayout(Buffer.from([0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f])), /wire layout/);
+	});
+
 	it("round-trips block references and literals", () => {
 		const pieces = splitWire(request(["hello", big("a"), "short", big("b")]));
 		const layout = pieces.map((p) => (p.kind === "block" ? { hash: p.hash } : { literal: p.bytes }));
