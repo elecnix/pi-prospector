@@ -91,7 +91,10 @@ export interface LoadCommandOptions {
 export function resolveCommandPaths(input: ResolveCommandPathsInput = {}): string[] {
 	const home = input.home ?? os.homedir();
 	const cwd = input.cwd ?? process.cwd();
-	const expanded = (input.config?.commandPaths ?? []).map((p) => p.replace(/^~/, home));
+	const raw = input.config?.commandPaths;
+	// A config value that is not an array of strings is ignored, so a malformed config never breaks help.
+	const configured = Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+	const expanded = configured.map((p) => p.replace(/^~/, home));
 	const ordered = [...expanded, path.resolve(cwd, ".prospector", "commands"), path.join(home, ".pi", "agent", "prospector", "commands")];
 	const seen = new Set<string>();
 	const out: string[] = [];

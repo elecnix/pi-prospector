@@ -73,6 +73,19 @@ describe("command extension discovery", () => {
 		assert.deepEqual(resolveCommandPaths({ config: { commandPaths: ["/abs/commands"] }, cwd: "/w", home: "/h" }).slice(0, 1), ["/abs/commands"]);
 	});
 
+	it("ignores a commandPaths value that is not an array of strings", async () => {
+		const paths = resolveCommandPaths({ config: { commandPaths: "./cmds" as unknown as string[] }, cwd: "/work/project", home: "/home/tester" });
+		assert.deepEqual(paths, [path.resolve("/work/project", ".prospector", "commands"), path.join("/home/tester", ".pi", "agent", "prospector", "commands")]);
+		const mixed = resolveCommandPaths({ config: { commandPaths: ["/abs/ok", 7 as unknown as string] }, cwd: "/w", home: "/h" });
+		assert.equal(mixed[0], "/abs/ok");
+		pointConfigAt([], {});
+		const config = path.join(tmp, "prospector.json");
+		fs.writeFileSync(config, JSON.stringify({ commandPaths: "./cmds" }));
+		const help = await capture(() => main(["help"]));
+		assert.equal(help.code, 0);
+		assert.match(help.out, /Usage: prospect <command> \[args\]/);
+	});
+
 	it("loads a valid extension command and reports why each bad one failed", async () => {
 		const dirA = path.join(tmp, "a");
 		const dirB = path.join(tmp, "b");
