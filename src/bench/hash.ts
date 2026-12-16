@@ -17,7 +17,14 @@ export function canonicalJson(value: unknown): string {
 		return JSON.stringify(value);
 	}
 	if (typeof value !== "object") throw new Error(`canonicalJson: unsupported value of type ${typeof value}`);
-	if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? unsupported("undefined") : v)).join(",")}]`;
+	if (Array.isArray(value)) {
+		const parts: string[] = [];
+		for (let i = 0; i < value.length; i++) {
+			if (!(i in value)) unsupported("undefined");
+			parts.push(canonicalJson(value[i]));
+		}
+		return `[${parts.join(",")}]`;
+	}
 	const obj = value as Record<string, unknown>;
 	const keys = Object.keys(obj)
 		.filter((k) => obj[k] !== undefined)

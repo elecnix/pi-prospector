@@ -120,6 +120,10 @@ export function parseRecordedFixture(text: string, label: string): RecordedEntry
 	const parsed: unknown = JSON.parse(text);
 	const entries = Array.isArray(parsed) ? parsed : parsed !== null && typeof parsed === "object" ? (parsed as { responses?: unknown }).responses : undefined;
 	if (!Array.isArray(entries)) throw new Error(`recorded provider fixture ${label} must hold an array of responses`);
+	for (let i = 0; i < entries.length; i++) {
+		const e: unknown = entries[i];
+		if (e === null || typeof e !== "object" || Array.isArray(e)) throw new Error(`recorded provider fixture ${label} entry ${i} must be an object`);
+	}
 	return entries as RecordedEntry[];
 }
 

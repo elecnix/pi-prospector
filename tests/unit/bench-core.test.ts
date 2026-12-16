@@ -52,6 +52,10 @@ describe("hash", () => {
 		assert.throws(() => canonicalJson(() => 1), /unsupported value/);
 		assert.throws(() => canonicalJson(Number.NaN), /unsupported number/);
 		assert.throws(() => canonicalJson([1, undefined]), /unsupported value/);
+		assert.throws(() => canonicalJson(new Array(1)), /unsupported value/);
+		const holey = [1, 2];
+		delete holey[0];
+		assert.throws(() => canonicalJson(holey), /unsupported value/);
 		assert.equal(canonicalJson({ a: 1, b: undefined }), '{"a":1}');
 	});
 
@@ -193,6 +197,8 @@ describe("recorded fixture parsing", () => {
 		assert.equal(parseRecordedFixture('{"responses":[{"text":"a"}]}', "f.json").length, 1);
 		assert.throws(() => parseRecordedFixture("null", "f.json"), /f\.json must hold an array of responses/);
 		assert.throws(() => parseRecordedFixture('"text"', "f.json"), /must hold an array of responses/);
+		assert.throws(() => parseRecordedFixture("[null]", "f.json"), /entry 0 must be an object/);
+		assert.throws(() => parseRecordedFixture('[{"text":"a"},null]', "f.json"), /entry 1 must be an object/);
 	});
 });
 
