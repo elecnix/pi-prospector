@@ -573,6 +573,41 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 	await db.exec("DROP VIEW IF EXISTS current_nodes");
 	await db.exec(`CREATE VIEW current_nodes AS SELECT * FROM live_nodes n WHERE ${NOT_REVISED_LIVE} AND ${NOT_MUTED_LIVE}`);
 
+	// The wire store: the request and response bodies a source recorded beside its
+	// sessions (see src/sync/wire-store.ts). A block is one large piece of a body,
+	// kept once by its SHA-256 whichever record holds it. A record is a body's
+	// layout, stored as what differs from the earlier record of its chain it
+	// extends: the pieces it keeps at the start and the end of that record's layout,
+	// and the new pieces between them. No foreign key to sessions: a record may
+	// belong to a session another index holds, or to no session at all.
+	await db.exec(`
+		CREATE TABLE IF NOT EXISTS wire_blocks (
+			hash BLOB PRIMARY KEY,
+			size INTEGER NOT NULL,
+			codec TEXT NOT NULL,
+			data BLOB NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS wire_records (
+			id TEXT PRIMARY KEY,
+			session_id TEXT,
+			source TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			chain TEXT NOT NULL,
+			timestamp TEXT,
+			parent_id TEXT REFERENCES wire_records(id),
+			keep_head INTEGER NOT NULL,
+			keep_tail INTEGER NOT NULL,
+			piece_count INTEGER NOT NULL,
+			depth INTEGER NOT NULL,
+			codec TEXT NOT NULL,
+			layout BLOB NOT NULL,
+			size INTEGER NOT NULL,
+			sha256 BLOB NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_wire_records_chain ON wire_records(chain, timestamp);
+		CREATE INDEX IF NOT EXISTS idx_wire_records_session ON wire_records(session_id);
+	`);
+
 	// Create indexes after schema evolution (they may reference new columns)
 	await db.exec(`
 		CREATE INDEX IF NOT EXISTS idx_subagent_runs_project ON subagent_runs(project);

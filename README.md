@@ -530,6 +530,20 @@ The built-in `PiFileSource`, `ClaudeFileSource`, `CodexFileSource`, `OpenCodeDbS
 
 Reference implementations: [`src/sync/sources/pi/index.ts`](./src/sync/sources/pi/index.ts) (file-based), [`src/sync/sources/codex/index.ts`](./src/sync/sources/codex/index.ts) (a date-organised tree) and [`src/sync/sources/pi-subagent/index.ts`](./src/sync/sources/pi-subagent/index.ts) (nested discovery). Each built-in is one directory under `src/sync/sources/`, the same `index.ts` module shape a custom source exports, and loads through the same loader. The adapter contract is defined in [`src/sync/adapter.ts`](./src/sync/adapter.ts).
 
+### Recorded request and response bodies (the wire store)
+
+A source that logs the bodies its sessions sent and received, such as a gateway's request log, returns them beside its messages in `ParsedSession.wire`. Each entry is a [`WireRecordInsert`](./src/db/wire-queries.ts) with an id, the session, a kind, a chain and the bytes. The sync stores each body once per id, in the same transaction as the messages of its batch.
+
+The store keeps a body as a graph, not as a copy. It cuts each body at JSON member boundaries. It stores each large piece once, under its SHA-256, and stores each record as a difference from the earlier record of its chain. On one hour of real coding-agent traffic (4,308 bodies, 1.2 GB), the store spent 77.5 MB, 15.6 times less. Reading a record gives back the recorded bytes, checked against the SHA-256 kept with it.
+
+```sh
+prospect wire stats                       # bodies held, their size as recorded, and the bytes the store spends on them
+prospect wire get <id> --out body.json    # one body's recorded bytes
+prospect wire verify --since 2026-01-01   # rebuild every body and check it against its SHA-256
+```
+
+To keep recorded bodies out of the main index, run that source against a database of its own with `PROSPECTOR_DB_PATH`, or with `dbPath` in the config file that `PROSPECTOR_CONFIG` points to. You can then sync and analyse its sessions independently.
+
 ### `/prospect-analyze [--revise <reasons>] [--revise-where key=value] [--source pi|claude|codex|opencode|cline] [--limit N] [--session ID] [--analyzer ID] [--model provider/model]`
 
 Build the analysis graph over synced sessions and materialise proposals. By default it does the cheapest useful thing: it **fills only missing work**. Nodes that are already current are skipped; nodes that are out of date are left alone unless you ask for them with `--revise`.

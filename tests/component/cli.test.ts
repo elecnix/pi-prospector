@@ -14,7 +14,7 @@ import { METRICS_PENDING } from "../../src/analyze/metrics/registry.js";
 import { fingerprintSchema } from "../../src/fingerprint/schema.js";
 import { collectContributors } from "../../src/fingerprint/registry.js";
 import { BUILTIN_ANALYZERS } from "../../src/analyze/defaults.js";
-import type { ModelRegistry } from "../../src/pi-stubs.js";
+import { capture, noModels } from "./cli-capture.js";
 
 /**
  * The standalone `prospect` command: the slash commands, run under plain Node
@@ -25,31 +25,6 @@ import type { ModelRegistry } from "../../src/pi-stubs.js";
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "prospect.js");
 const ENV = ["PROSPECTOR_CONFIG", "PROSPECTOR_DB_PATH", "PROSPECTOR_SESSIONS_DIR", "PROSPECTOR_CLAUDE_SESSIONS_DIR", "PROSPECTOR_ANALYZERS_DIR"];
 let tmpDir: string;
-
-const noModels: ModelRegistry = {
-	find: () => {
-		throw new Error("no model lookups in this test");
-	},
-	getAll: () => [],
-	getAvailable: () => [],
-	getApiKeyAndHeaders: async () => ({ ok: false, error: "no creds in test" }),
-};
-
-async function capture(argv: string[]): Promise<{ code: number; out: string; err: string }> {
-	const out: string[] = [];
-	const err: string[] = [];
-	const log = console.log;
-	const error = console.error;
-	console.log = (...parts: unknown[]) => void out.push(parts.join(" "));
-	console.error = (...parts: unknown[]) => void err.push(parts.join(" "));
-	try {
-		const code = await main(argv, { modelRegistry: noModels });
-		return { code, out: out.join("\n"), err: err.join("\n") };
-	} finally {
-		console.log = log;
-		console.error = error;
-	}
-}
 
 before(() => {
 	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prospector-cli-"));

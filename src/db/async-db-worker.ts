@@ -12,8 +12,7 @@ import { parentPort, workerData } from "node:worker_threads";
  * string + an opaque numeric handle).
  *
  * Results are deep-walked into structured-clone-safe values before crossing the
- * bridge, because `structuredClone` rejects values better-sqlite3 can return
- * (notably `Buffer` for BLOB columns).
+ * bridge. A BLOB column arrives on the main thread as a Uint8Array.
  */
 
 interface WorkerMsg {
@@ -29,8 +28,9 @@ function mono(v: unknown): unknown {
 	const t = typeof v;
 	if (t === "number" || t === "string" || t === "boolean" || t === "bigint") return v;
 	if (Array.isArray(v)) return v.map(mono);
-	if (v instanceof Buffer) return Array.from(v);
-	if (v instanceof Uint8Array) return Array.from(v);
+	// A BLOB crosses as a Uint8Array over its own bytes. Cloning a view copies its
+	// whole backing store, so a view into a larger one is copied out first.
+	if (v instanceof Uint8Array) return v.byteOffset === 0 && v.byteLength === v.buffer.byteLength ? v : new Uint8Array(v);
 	if (v instanceof Date) return v.toISOString();
 	if (typeof v === "object") {
 		const out: Record<string, unknown> = {};
