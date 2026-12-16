@@ -344,6 +344,38 @@ describe("adapter order", () => {
 	});
 });
 
+describe("runProspectSync with a source named", () => {
+	async function withConfig<T>(config: object, run: (db: Awaited<ReturnType<typeof tempDb>>["db"]) => Promise<T>): Promise<T> {
+		const file = path.join(root, "prospector.json");
+		fs.writeFileSync(file, JSON.stringify(config));
+		const previous = process.env["PROSPECTOR_CONFIG"];
+		process.env["PROSPECTOR_CONFIG"] = file;
+		const t = await tempDb();
+		try {
+			return await run(t.db);
+		} finally {
+			await t.close();
+			if (previous === undefined) delete process.env["PROSPECTOR_CONFIG"];
+			else process.env["PROSPECTOR_CONFIG"] = previous;
+		}
+	}
+
+	it("syncs only that custom source, so a database of its own holds nothing else", async () => {
+		const dir = writeSource("only/echo", "echo");
+		await withConfig({ sources: ["echo"], sourcePaths: [path.dirname(dir)] }, async (db) => {
+			const result = await runProspectSync(db, { source: "echo" });
+			assert.deepEqual(Object.keys(result.bySource), ["echo"]);
+			assert.deepEqual(await db.prepare("SELECT DISTINCT source FROM sessions").all(), [{ source: "echo" }]);
+		});
+	});
+
+	it("refuses a name that no loaded source has, so a typo fails loudly", async () => {
+		await withConfig({}, async (db) => {
+			await assert.rejects(() => runProspectSync(db, { source: "ecno" }), /unknown source 'ecno'/);
+		});
+	});
+});
+
 describe("a config sources value that is not an array", () => {
 	it("reports it from buildSourceAdapters instead of throwing", async () => {
 		const { adapters, errors } = await buildSourceAdapters({ sources: "echo" } as unknown as ProspectorConfig);

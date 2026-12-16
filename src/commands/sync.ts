@@ -7,10 +7,8 @@ import { runSync, type FileEvent } from "../sync/index.js";
 import type { SourceSyncSummary, SyncResult } from "../types.js";
 import { sortSourceAdapters } from "../sync/adapter.js";
 import type { SessionSourceAdapter } from "../sync/adapter.js";
-import { parseHarnessSource } from "../harness.js";
 import { discoverSourceNames, loadCustomSources, resolveSourcePaths } from "../sync/source-loader.js";
 import { loadConfig, getDbPath } from "../config.js";
-import type { HarnessSource } from "../harness.js";
 import type { ProspectorConfig, RootConfig } from "../types.js";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -91,22 +89,21 @@ export async function buildSourceAdapters(config: ProspectorConfig = loadConfig(
  * reports the message like any other load failure.
  */
 function sourceNames(config: ProspectorConfig): { names: string[]; error?: string } {
-	const raw: unknown = config.sources;
-	if (raw === undefined) return { names: [] };
-	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) {
-		return { names: [], error: "config 'sources' must be an array of source names" };
-	}
-	return { names: raw as string[] };
+	const { list, error } = stringList(config.sources, "config 'sources' must be an array of source names");
+	return { names: list, error };
 }
 
 /** The twin indexes config `twinIndexes` names, or the reason it names none; checked like `sources`. */
 function twinIndexes(config: ProspectorConfig): { paths: string[]; error?: string } {
-	const raw: unknown = config.twinIndexes;
-	if (raw === undefined) return { paths: [] };
-	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) {
-		return { paths: [], error: "config 'twinIndexes' must be an array of database paths" };
-	}
-	return { paths: raw as string[] };
+	const { list, error } = stringList(config.twinIndexes, "config 'twinIndexes' must be an array of database paths");
+	return { paths: list, error };
+}
+
+/** A config value that must be an array of strings: the strings, or `error` and none. */
+function stringList(raw: unknown, error: string): { list: string[]; error?: string } {
+	if (raw === undefined) return { list: [] };
+	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) return { list: [], error };
+	return { list: raw as string[] };
 }
 
 /** The wire and twin counts of a source's summary, for the sources that have any. */
@@ -121,12 +118,17 @@ function wireAndTwins(sum: SourceSyncSummary): string {
 }
 
 /** Sync the built-in adapters plus any custom sources config `sources` names, surfacing load errors in the result. */
-export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: HarnessSource; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
+export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: string; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
 	const config = loadConfig();
 	// A machine whose sessions arrive by git runs its refresh here, so a sync started from
 	// the UI sees what the other computer pushed without anyone remembering the script.
 	const hook = await runSyncHook(config);
 	const { adapters, errors } = await buildSourceAdapters(config);
+	// A source name is any loaded source's tag, a custom one included, so a source can
+	// sync into a database of its own. An unknown name throws, so a typo fails loudly.
+	if (opts?.source !== undefined && !adapters.some((a) => a.source === opts.source)) {
+		throw new Error(`unknown source '${opts.source}' (use ${[...new Set(adapters.map((a) => a.source))].join(", ")})`);
+	}
 	// A source that reads local evidence (dedup against this very index)
 	// declares a writable `db` field and gets the sync's own handle. The field
 	// is optional: sources without it never see the database.
@@ -208,7 +210,7 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 
 interface SyncArgs {
 	project?: string;
-	source?: HarnessSource;
+	source?: string;
 	reread?: boolean;
 	verbose?: boolean;
 }
@@ -222,8 +224,8 @@ function parseSyncArgs(raw: string): SyncArgs {
 		else if (p === "--reread") result.reread = true;
 		else if (p === "--verbose") result.verbose = true;
 		else if (p === "--source" && parts[i + 1]) {
-			// Unknown values throw (parseHarnessSource), so a typo fails loudly.
-			result.source = parseHarnessSource(parts[++i]!);
+			// Any loaded source's tag; runProspectSync throws on an unknown one, so a typo fails loudly.
+			result.source = parts[++i]!.trim().toLowerCase();
 		}
 	}
 	return result;
