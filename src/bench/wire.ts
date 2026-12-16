@@ -1,0 +1,44 @@
+import { putWireRecord, readWireRecord } from "../sync/wire-store.js";
+import type { AsyncDatabase } from "../db/async-db.js";
+
+export const WITHHELD_HEADERS = new Set(["authorization", "x-api-key", "x-amz-security-token", "cookie", "set-cookie"]);
+
+/** Replace credential headers with `[withheld]` before anything stores or logs them. */
+export function redactHeaders(headers: Record<string, string>): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(headers)) out[k] = WITHHELD_HEADERS.has(k.toLowerCase()) ? "[withheld]" : v;
+	return out;
+}
+
+export interface WireExchange {
+	experimentId: string;
+	callId: string;
+	chain: string;
+	timestamp: string;
+	requestBytes: Uint8Array;
+	responseBytes: Uint8Array;
+}
+
+export interface WireRef {
+	requestCallId: string;
+	responseCallId: string;
+}
+
+export function wireIds(callId: string): WireRef {
+	return { requestCallId: `${callId}:request`, responseCallId: `${callId}:response` };
+}
+
+/** Store the exact request and response bytes of one attempt, each as its own record of the chain. */
+export async function recordExchange(db: AsyncDatabase, exchange: WireExchange): Promise<WireRef> {
+	const ids = wireIds(exchange.callId);
+	const base = { session_id: exchange.experimentId, source: "bench", chain: exchange.chain, timestamp: exchange.timestamp };
+	await putWireRecord(db, { ...base, id: ids.requestCallId, kind: "request", bytes: exchange.requestBytes });
+	await putWireRecord(db, { ...base, id: ids.responseCallId, kind: "response", bytes: exchange.responseBytes });
+	return ids;
+}
+
+/** The stored response body of one record, or undefined when the store lacks it. */
+export async function readStoredBody(db: AsyncDatabase, callId: string): Promise<string | undefined> {
+	const body = await readWireRecord(db, callId);
+	return body?.toString("utf8");
+}

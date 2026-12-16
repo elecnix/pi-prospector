@@ -1,0 +1,79 @@
+import { describe, it, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
+import { CommandVariantRunner, parseRunnerOutput } from "../../src/bench/command-runner.js";
+import type { VariantContext, VariantSpec } from "../../src/bench/variant-runner.js";
+
+let tmp: string;
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bench-variant-"));
+});
+afterEach(() => {
+	fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/**
+ * A stand-in variant tool: reads the argument file, starts the bound host command,
+ * sends one model.call extern line, reads the result line, and prints the variant
+ * result as JSON.
+ */
+const FAKE_TOOL = `import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+const args = process.argv.slice(2);
+const hostCommand = args[2];
+const arg = JSON.parse(fs.readFileSync(args[4], "utf8"));
+const host = spawn(hostCommand, { shell: true, stdio: ["pipe", "pipe", "inherit"] });
+let buf = "";
+const lines = [];
+host.stdout.setEncoding("utf8").on("data", (c) => {
+  buf += c;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) { lines.push(buf.slice(0, nl)); buf = buf.slice(nl + 1); }
+  if (lines.length >= 2) {
+    const model = JSON.parse(lines[0]);
+    const vale = JSON.parse(lines[1]);
+    host.stdin.end();
+    console.log(JSON.stringify({ rewrite: model.result.text, rewrites: [model.result.text], trace: { vale: vale.result.passed, text: arg.text } }));
+    process.exit(0);
+  }
+});
+host.stdin.write(JSON.stringify({ extern: "model.call", arg: { modelId: "m1", system: "S", staticInstructions: "I", text: arg.text, draw: 0 } }) + "\\n");
+host.stdin.write(JSON.stringify({ extern: "vale.check", arg: { text: arg.text } }) + "\\n");
+`;
+
+const VARIANT: VariantSpec = { name: "v-test", axes: {}, file: "v-test.program", writerModel: "m1", systemPrompt: "S", staticInstructions: "I", draws: 1, params: {} };
+
+describe("CommandVariantRunner", () => {
+	it("answers a variant's model.call and vale.check externs through the host bridge", async () => {
+		const fake = path.join(tmp, "fake-tool.mjs");
+		fs.writeFileSync(fake, FAKE_TOOL);
+		const bin = path.join(tmp, "variant-tool");
+		fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
+		fs.chmodSync(bin, 0o755);
+		const runner = new CommandVariantRunner({ bin, bindFlag: "-bind", moduleOp: "Variant.run", variantDir: tmp });
+		const calls: unknown[] = [];
+		const ctx: VariantContext = {
+			variant: VARIANT,
+			text: "An invented text that is long enough for a test.",
+			textSha256: "sha",
+			checkVale: async (t) => ({ passed: !t.includes("bad"), errors: 0, warnings: 0, suggestions: 0, totalAlerts: 0, byRule: {} }),
+			callModel: async (req) => {
+				calls.push(req);
+				return { text: req.text.replace("bad ", ""), status: "ok", error: null };
+			},
+		};
+		const out = await runner.run(ctx);
+		assert.equal(out.rewrite, "An invented text that is long enough for a test.");
+		assert.equal(calls.length, 1);
+		assert.equal((out.trace as { vale: boolean }).vale, true);
+	});
+
+	it("parses the last JSON result line and refuses output without one", () => {
+		const parsed = parseRunnerOutput('noise\n{"rewrite":"fixed text","rewrites":["fixed text"],"trace":{}}\n');
+		assert.equal(parsed.rewrite, "fixed text");
+		assert.deepEqual(parsed.rewrites, ["fixed text"]);
+		assert.throws(() => parseRunnerOutput("not json"));
+	});
+});

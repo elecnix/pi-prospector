@@ -697,6 +697,162 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_input_key_live ON analysis_nodes(input_key) WHERE retracted_at IS NULL;
 	`);
 
+	// The rewriting evaluation bench (src/bench/): recipes addressed by the hash of
+	// everything that changes an answer, wires stored in the graph above, and the
+	// derived measures kept beside them. Rows are immutable; corrections add rows.
+	await db.exec(`
+		CREATE TABLE IF NOT EXISTS bench_variant (
+			variant_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			source_sha256 TEXT NOT NULL,
+			tool_commit TEXT,
+			axes_json TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bench_prompt (
+			sha256 TEXT PRIMARY KEY,
+			role TEXT NOT NULL,
+			text TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bench_model (
+			model_id TEXT PRIMARY KEY,
+			provider TEXT NOT NULL,
+			model_name TEXT NOT NULL,
+			settings_json TEXT NOT NULL,
+			settings_hash TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bench_price (
+			model_id TEXT NOT NULL,
+			effective_from TEXT NOT NULL,
+			input_usd_per_mtok REAL NOT NULL,
+			cached_input_usd_per_mtok REAL NOT NULL,
+			cache_write_usd_per_mtok REAL NOT NULL,
+			output_usd_per_mtok REAL NOT NULL,
+			source TEXT,
+			PRIMARY KEY (model_id, effective_from)
+		);
+		CREATE TABLE IF NOT EXISTS bench_experiment (
+			experiment_id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL,
+			variant_id TEXT NOT NULL,
+			prompt_sha256 TEXT NOT NULL,
+			model_id TEXT NOT NULL,
+			input_text_sha256 TEXT NOT NULL,
+			input_render_sha256 TEXT NOT NULL,
+			draw INTEGER NOT NULL,
+			bench_commit TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			status TEXT NOT NULL,
+			answer_sha256 TEXT,
+			stop_reason TEXT
+		);
+		CREATE TABLE IF NOT EXISTS bench_attempt (
+			experiment_id TEXT NOT NULL,
+			attempt INTEGER NOT NULL,
+			request_call_id TEXT,
+			response_call_id TEXT,
+			status TEXT NOT NULL,
+			http_status INTEGER,
+			error_class TEXT,
+			seconds REAL NOT NULL,
+			started_at TEXT NOT NULL,
+			PRIMARY KEY (experiment_id, attempt)
+		);
+		CREATE TABLE IF NOT EXISTS bench_usage (
+			experiment_id TEXT NOT NULL,
+			attempt INTEGER NOT NULL,
+			input_tokens INTEGER NOT NULL,
+			cache_read_tokens INTEGER NOT NULL,
+			cache_write_tokens INTEGER NOT NULL,
+			output_tokens INTEGER NOT NULL,
+			reasoning_tokens INTEGER NOT NULL,
+			cost_usd_reported REAL,
+			static_prefix_bytes INTEGER,
+			request_bytes INTEGER,
+			PRIMARY KEY (experiment_id, attempt)
+		);
+		CREATE TABLE IF NOT EXISTS bench_run (
+			run_id TEXT PRIMARY KEY,
+			label TEXT NOT NULL,
+			sample_id TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			notes TEXT
+		);
+		CREATE TABLE IF NOT EXISTS bench_run_variant (
+			run_id TEXT NOT NULL,
+			variant_id TEXT NOT NULL,
+			PRIMARY KEY (run_id, variant_id)
+		);
+		CREATE TABLE IF NOT EXISTS bench_sample (
+			sample_id TEXT PRIMARY KEY,
+			seed TEXT NOT NULL,
+			rule_json TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bench_sample_text (
+			sample_id TEXT NOT NULL,
+			text_sha256 TEXT NOT NULL,
+			order_no INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			chars INTEGER NOT NULL,
+			format TEXT NOT NULL,
+			half TEXT NOT NULL,
+			PRIMARY KEY (sample_id, text_sha256)
+		);
+		CREATE TABLE IF NOT EXISTS bench_text_result (
+			run_id TEXT NOT NULL,
+			variant_id TEXT NOT NULL,
+			text_sha256 TEXT NOT NULL,
+			experiment_id TEXT NOT NULL,
+			rewrite_sha256 TEXT NOT NULL,
+			words_in INTEGER NOT NULL,
+			words_out INTEGER NOT NULL,
+			vale_json TEXT NOT NULL,
+			vale_pass INTEGER NOT NULL,
+			pref_json TEXT NOT NULL,
+			pref_pass INTEGER NOT NULL,
+			derive_version TEXT NOT NULL,
+			PRIMARY KEY (run_id, variant_id, text_sha256)
+		);
+		CREATE TABLE IF NOT EXISTS bench_pair (
+			pair_id TEXT PRIMARY KEY,
+			original_text_sha256 TEXT NOT NULL,
+			rewrite_sha256 TEXT NOT NULL,
+			judge_prompt_sha256 TEXT NOT NULL,
+			panel_version TEXT NOT NULL,
+			writer_experiment_id TEXT
+		);
+		CREATE TABLE IF NOT EXISTS bench_vote (
+			vote_id TEXT PRIMARY KEY,
+			pair_id TEXT NOT NULL,
+			judge_model_id TEXT NOT NULL,
+			ord INTEGER NOT NULL,
+			reading INTEGER NOT NULL,
+			experiment_id TEXT NOT NULL,
+			winner TEXT,
+			reason TEXT,
+			seconds REAL NOT NULL,
+			cost_usd REAL
+		);
+		CREATE TABLE IF NOT EXISTS bench_elo_fit (
+			fit_id TEXT PRIMARY KEY,
+			votes_sha256 TEXT NOT NULL,
+			method_version TEXT NOT NULL,
+			params_json TEXT NOT NULL,
+			ratings_json TEXT NOT NULL,
+			interval_json TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS bench_event (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			experiment_id TEXT,
+			run_id TEXT,
+			detail_json TEXT,
+			at TEXT NOT NULL
+		);
+	`);
+
 	// Fold existing proposal_decisions and remediations onto the assertions
 	// relation (issue #73). Idempotent: for an already-migrated DB it is a no-op,
 	// and it can be run again after a partial failure. The old tables are kept

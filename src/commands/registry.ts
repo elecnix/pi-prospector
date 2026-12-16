@@ -298,6 +298,13 @@ export const COMMANDS: ProspectCommand[] = [
 		handler: (module) => module.prospectTelemetry,
 	}),
 	spec({
+		name: "prospect-bench",
+		description:
+			"Run the prose-rewriting evaluation bench: prospect bench matrix --settings <file.json> [--provider recorded:<fixture.json>] [--out <file>]. Keeps every wire log in the block store, reuses each recipe's answer, scores Vale compliance, preferences and Elo.",
+		load: () => import("./bench.js"),
+		handler: (module) => module.prospectBench,
+	}),
+	spec({
 		name: "prospect-fingerprint",
 		description:
 			"Print a shareable fingerprint of your sessions as JSON: counts, durations, and distributions, with no session text, paths, titles, project names, or ids. Objective figures (counted or timed) are kept apart from inferred ones (judged by a model). Any figure that rests on fewer than 5 sessions is merged into a neighbour or withheld. Flags: --source pi|claude|codex|opencode|cline (comma-separated or repeated; default all), --from YYYY-MM-DD and --to YYYY-MM-DD (session start days, both inclusive; default all), --as-of YYYY-MM-DD|ISO|7d (read the sessions and the graph as of then; default now), --format json|csv (default json), --out FILE (default stdout). Reads only; never runs analysis. `compare A.json B.json [--labels a,b] [--format text|markdown] [--out FILE]` prints two fingerprint files side by side, with totals as rates per session and counts as shares, so corpora of different sizes compare.",

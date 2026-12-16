@@ -771,6 +771,19 @@ Print a fingerprint of your sessions as JSON. It covers how long and how often y
 - It reads only. It opens the database read-only and never upgrades its schema. When the index is missing or older than the installed pi-prospector, it stops and tells you to run `prospect sync`. It never runs analysis, so run `/prospect-analyze` first to fill the sections that depend on the graph. The standalone `prospect fingerprint` doesn't ask the usage-report question or send a report, because both write to disk.
 - Each section comes from a contributor that an analyzer registers in `Analyzer.fingerprint`, so a new analyzer adds a section without a change to the builder. `DESIGN.md` defines the contributor and renderer extension points.
 
+### `/prospect-bench matrix --settings <file.json> [--provider recorded:<fixture.json>] [--out <file>]`
+
+Run the prose-rewriting evaluation bench. One matrix writes the first experiments over a fixed sample of 16 texts, half passing the Vale rules and half failing them. Twelve variants vary the prompt, the flow and the writer model. Each rewrite receives a Vale check, a preference-rubric vote and a pairwise vote from the judge panel in both presentation orders. The run ends with a Bradley-Terry Elo fit beside a text difficulty rating.
+
+- Every model call keys an `bench_experiment` row by the SHA-256 of its recipe: variant source hash, prompt hash, model settings hash, text hash, rendered request hash, draw and bench commit. A successful recipe answers its later calls with no network request and no payment, and records a `dedupe_hit` attempt.
+- The exact request and response bytes of every attempt live in the wire block store under `source = 'bench'`, so `prospect wire stats --source bench`, `prospect wire get` and `prospect wire verify` read them. The store keeps each large piece once, compressed, and records each body as a difference from the earlier record of its chain.
+- The writer prompt keeps a stable prefix first, the system prompt and the static instructions, and the text last, so the provider's prompt cache hits across the texts of one variant. The bench reads cache tokens from each provider's usage fields and reports the hit rate per variant.
+- Variant programs live outside the repository in the folder named by the settings. The command runs each one through a configured tool and a bind flag, and the bench answers the program's extern calls (`model.call`, `vale.check`) over a local socket. The adapter sits behind the `VariantRunner` interface.
+- The provider comes from `--provider` or the settings. `recorded:<fixture.json>` answers from a JSON fixture for offline runs and tests. A paid provider plugs in through the `ModelProvider` interface.
+- Vale reads each text and rewrite from a pipe, with the configuration file named in the settings and no temporary file. The bench records the rule hash and the alert counts per rule.
+- The Elo fit gives each variant a rating and each original text a difficulty rating, with the mean original at 1000. The 90 percent interval comes from 300 bootstrap resamples of the texts.
+- A rerun of the same settings reuses every stored answer and spends nothing new. The settings file names the run, the sample seed, the corpus path, the models, the judge panel, the preference judge, the Vale configuration and the variant runner.
+
 ### `prospect mcp`
 
 An agent that needs an earlier conversation can search the index through MCP. The command serves three tools over stdio. It opens the database read-only and stops when stdin closes. Add it to an MCP client with:
