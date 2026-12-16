@@ -210,57 +210,13 @@ export class BenchStore {
 	}
 
 	// Write helpers used by the matrix runner; all SQL lives in src/db/bench-queries.ts.
-	async insertRun(r: { runId: string; label: string; sampleId: string; createdAt: string; notes?: string | null }): Promise<void> {
-		await q.insertRun(this.db, { run_id: r.runId, label: r.label, sample_id: r.sampleId, created_at: r.createdAt, notes: r.notes ?? null });
-	}
-	async insertSample(s: { sampleId: string; seed: string; ruleJson: string; createdAt: string }): Promise<void> {
-		await q.insertSample(this.db, { sample_id: s.sampleId, seed: s.seed, rule_json: s.ruleJson, created_at: s.createdAt });
-	}
-	async insertSampleText(s: { sampleId: string; textSha256: string; orderNo: number; kind: string; chars: number; format: string; half: string }): Promise<void> {
-		await q.insertSampleText(this.db, { sample_id: s.sampleId, text_sha256: s.textSha256, order_no: s.orderNo, kind: s.kind, chars: s.chars, format: s.format, half: s.half });
-	}
-	async insertVariant(v: { variantId: string; name: string; sourceSha256: string; toolCommit: string | null; axesJson: string; createdAt: string }): Promise<void> {
-		await q.insertVariant(this.db, { variant_id: v.variantId, name: v.name, source_sha256: v.sourceSha256, tool_commit: v.toolCommit, axes_json: v.axesJson, created_at: v.createdAt });
-	}
-	async insertRunVariant(runId: string, variantId: string): Promise<void> {
-		await q.insertRunVariant(this.db, runId, variantId);
-	}
-	async insertTextResult(r: q.TextResultRow): Promise<void> {
-		await q.insertTextResult(this.db, r);
-	}
-	async insertPair(p: { pairId: string; originalTextSha256: string; rewriteSha256: string; judgePromptSha256: string; panelVersion: string; writerExperimentId: string | null }): Promise<void> {
-		await q.insertPair(this.db, {
-			pair_id: p.pairId,
-			original_text_sha256: p.originalTextSha256,
-			rewrite_sha256: p.rewriteSha256,
-			judge_prompt_sha256: p.judgePromptSha256,
-			panel_version: p.panelVersion,
-			writer_experiment_id: p.writerExperimentId,
-		});
-	}
-	async insertVote(v: { voteId: string; pairId: string; judgeModelId: string; ord: number; reading: number; experimentId: string; winner: string | null; reason: string | null; seconds: number; costUsd: number | null }): Promise<void> {
-		await q.insertVote(this.db, {
-			vote_id: v.voteId,
-			pair_id: v.pairId,
-			judge_model_id: v.judgeModelId,
-			ord: v.ord,
-			reading: v.reading,
-			experiment_id: v.experimentId,
-			winner: v.winner,
-			reason: v.reason,
-			seconds: v.seconds,
-			cost_usd: v.costUsd,
-		});
-	}
-	async insertEloFit(f: { fitId: string; votesSha: string; methodVersion: string; paramsJson: string; ratingsJson: string; intervalJson: string; createdAt: string }): Promise<void> {
-		await q.insertEloFit(this.db, {
-			fit_id: f.fitId,
-			votes_sha256: f.votesSha,
-			method_version: f.methodVersion,
-			params_json: f.paramsJson,
-			ratings_json: f.ratingsJson,
-			interval_json: f.intervalJson,
-			created_at: f.createdAt,
-		});
-	}
+	async insertRun(r: { runId: string; label: string; sampleId: string; createdAt: string; notes?: string | null }): Promise<void> { await q.insertRun(this.db, { run_id: r.runId, label: r.label, sample_id: r.sampleId, created_at: r.createdAt, notes: r.notes ?? null }); }
+	async insertSample(s: { sampleId: string; seed: string; ruleJson: string; createdAt: string }): Promise<void> { await q.insertSample(this.db, { sample_id: s.sampleId, seed: s.seed, rule_json: s.ruleJson, created_at: s.createdAt }); }
+	async insertSampleText(s: { sampleId: string; textSha256: string; orderNo: number; kind: string; chars: number; format: string; half: string }): Promise<void> { await q.insertSampleText(this.db, { sample_id: s.sampleId, text_sha256: s.textSha256, order_no: s.orderNo, kind: s.kind, chars: s.chars, format: s.format, half: s.half }); }
+	async insertVariant(v: { variantId: string; name: string; sourceSha256: string; toolCommit: string | null; axesJson: string; createdAt: string }): Promise<void> { await q.insertVariant(this.db, { variant_id: v.variantId, name: v.name, source_sha256: v.sourceSha256, tool_commit: v.toolCommit, axes_json: v.axesJson, created_at: v.createdAt }); }
+	async insertRunVariant(runId: string, variantId: string): Promise<void> { await q.insertRunVariant(this.db, runId, variantId); }
+	async insertTextResult(r: q.TextResultRow): Promise<void> { await q.insertTextResult(this.db, r); }
+	async insertPair(p: { pairId: string; originalTextSha256: string; rewriteSha256: string; judgePromptSha256: string; panelVersion: string; writerExperimentId: string | null }): Promise<void> { await q.insertPair(this.db, { pair_id: p.pairId, original_text_sha256: p.originalTextSha256, rewrite_sha256: p.rewriteSha256, judge_prompt_sha256: p.judgePromptSha256, panel_version: p.panelVersion, writer_experiment_id: p.writerExperimentId }); }
+	async insertVote(v: { voteId: string; pairId: string; judgeModelId: string; ord: number; reading: number; experimentId: string; winner: string | null; reason: string | null; seconds: number; costUsd: number | null }): Promise<void> { await q.insertVote(this.db, { vote_id: v.voteId, pair_id: v.pairId, judge_model_id: v.judgeModelId, ord: v.ord, reading: v.reading, experiment_id: v.experimentId, winner: v.winner, reason: v.reason, seconds: v.seconds, cost_usd: v.costUsd }); }
+	async insertEloFit(f: { fitId: string; votesSha: string; methodVersion: string; paramsJson: string; ratingsJson: string; intervalJson: string; createdAt: string }): Promise<void> { await q.insertEloFit(this.db, { fit_id: f.fitId, votes_sha256: f.votesSha, method_version: f.methodVersion, params_json: f.paramsJson, ratings_json: f.ratingsJson, interval_json: f.intervalJson, created_at: f.createdAt }); }
 }

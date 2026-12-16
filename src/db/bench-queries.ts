@@ -1,5 +1,10 @@
 import type { AsyncDatabase } from "./async-db.js";
 
+/** Run one insert statement with positional parameters. */
+async function write(db: AsyncDatabase, sql: string, params: unknown[]): Promise<void> {
+	await db.prepare(sql).run(...params);
+}
+
 /**
  * All SQL for the rewriting evaluation bench (`src/bench/`). Content-addressed
  * rows keyed by recipe hashes; the wire bodies live in the wire store
@@ -94,34 +99,32 @@ export interface EventRow {
 }
 
 export async function insertVariant(db: AsyncDatabase, v: VariantRow): Promise<void> {
-	await db
-		.prepare("INSERT OR IGNORE INTO bench_variant (variant_id, name, source_sha256, tool_commit, axes_json, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-		.run(v.variant_id, v.name, v.source_sha256, v.tool_commit, v.axes_json, v.created_at);
+	await write(db, "INSERT OR IGNORE INTO bench_variant (variant_id, name, source_sha256, tool_commit, axes_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", [v.variant_id, v.name, v.source_sha256, v.tool_commit, v.axes_json, v.created_at]);
 }
 
 export async function insertPrompt(db: AsyncDatabase, sha256: string, role: string, text: string): Promise<void> {
-	await db.prepare("INSERT OR IGNORE INTO bench_prompt (sha256, role, text) VALUES (?, ?, ?)").run(sha256, role, text);
+	await write(db, "INSERT OR IGNORE INTO bench_prompt (sha256, role, text) VALUES (?, ?, ?)", [sha256, role, text]);
 }
 
 export async function insertModel(db: AsyncDatabase, m: { model_id: string; provider: string; model_name: string; settings_json: string; settings_hash: string }): Promise<void> {
-	await db.prepare("INSERT OR IGNORE INTO bench_model (model_id, provider, model_name, settings_json, settings_hash) VALUES (?, ?, ?, ?, ?)").run(m.model_id, m.provider, m.model_name, m.settings_json, m.settings_hash);
+	await write(db, "INSERT OR IGNORE INTO bench_model (model_id, provider, model_name, settings_json, settings_hash) VALUES (?, ?, ?, ?, ?)", [m.model_id, m.provider, m.model_name, m.settings_json, m.settings_hash]);
 }
 
 export async function insertPrice(db: AsyncDatabase, p: { model_id: string; effective_from: string; input: number; cachedInput: number; cacheWrite: number; output: number; source?: string | null }): Promise<void> {
-	await db
-		.prepare(
-			"INSERT OR IGNORE INTO bench_price (model_id, effective_from, input_usd_per_mtok, cached_input_usd_per_mtok, cache_write_usd_per_mtok, output_usd_per_mtok, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		)
-		.run(p.model_id, p.effective_from, p.input, p.cachedInput, p.cacheWrite, p.output, p.source ?? null);
+	await write(db, "INSERT OR IGNORE INTO bench_price (model_id, effective_from, input_usd_per_mtok, cached_input_usd_per_mtok, cache_write_usd_per_mtok, output_usd_per_mtok, source) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+		p.model_id,
+		p.effective_from,
+		p.input,
+		p.cachedInput,
+		p.cacheWrite,
+		p.output,
+		p.source ?? null,
+	]);
 }
 
 export async function insertExperimentIfAbsent(db: AsyncDatabase, e: ExperimentRow): Promise<void> {
-	await db
-		.prepare(
-			`INSERT OR IGNORE INTO bench_experiment (experiment_id, kind, variant_id, prompt_sha256, model_id, input_text_sha256, input_render_sha256, draw, bench_commit, created_at, status, answer_sha256, stop_reason)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		.run(e.experiment_id, e.kind, e.variant_id, e.prompt_sha256, e.model_id, e.input_text_sha256, e.input_render_sha256, e.draw, e.bench_commit, e.created_at, e.status, e.answer_sha256, e.stop_reason);
+	const cols = [e.experiment_id, e.kind, e.variant_id, e.prompt_sha256, e.model_id, e.input_text_sha256, e.input_render_sha256, e.draw, e.bench_commit, e.created_at, e.status, e.answer_sha256, e.stop_reason];
+	await write(db, "INSERT OR IGNORE INTO bench_experiment (experiment_id, kind, variant_id, prompt_sha256, model_id, input_text_sha256, input_render_sha256, draw, bench_commit, created_at, status, answer_sha256, stop_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", cols);
 }
 
 export async function getExperiment(db: AsyncDatabase, id: string): Promise<ExperimentRow | undefined> {
@@ -147,18 +150,13 @@ export async function getOkAttempt(db: AsyncDatabase, experimentId: string): Pro
 }
 
 export async function insertAttempt(db: AsyncDatabase, a: AttemptRow): Promise<void> {
-	await db
-		.prepare("INSERT OR REPLACE INTO bench_attempt (experiment_id, attempt, request_call_id, response_call_id, status, http_status, error_class, seconds, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-		.run(a.experiment_id, a.attempt, a.request_call_id, a.response_call_id, a.status, a.http_status, a.error_class, a.seconds, a.started_at);
+	const cols = [a.experiment_id, a.attempt, a.request_call_id, a.response_call_id, a.status, a.http_status, a.error_class, a.seconds, a.started_at];
+	await write(db, "INSERT OR REPLACE INTO bench_attempt (experiment_id, attempt, request_call_id, response_call_id, status, http_status, error_class, seconds, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", cols);
 }
 
 export async function insertUsage(db: AsyncDatabase, u: UsageRow): Promise<void> {
-	await db
-		.prepare(
-			`INSERT OR REPLACE INTO bench_usage (experiment_id, attempt, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd_reported, static_prefix_bytes, request_bytes)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		.run(u.experiment_id, u.attempt, u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens, u.reasoning_tokens, u.cost_usd_reported, u.static_prefix_bytes, u.request_bytes);
+	const cols = [u.experiment_id, u.attempt, u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens, u.reasoning_tokens, u.cost_usd_reported, u.static_prefix_bytes, u.request_bytes];
+	await write(db, "INSERT OR REPLACE INTO bench_usage (experiment_id, attempt, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd_reported, static_prefix_bytes, request_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", cols);
 }
 
 export async function getUsage(db: AsyncDatabase, experimentId: string): Promise<UsageRow[]> {
@@ -166,7 +164,7 @@ export async function getUsage(db: AsyncDatabase, experimentId: string): Promise
 }
 
 export async function insertEvent(db: AsyncDatabase, e: { kind: string; experiment_id?: string | null; run_id?: string | null; detail_json?: string | null; at: string }): Promise<void> {
-	await db.prepare("INSERT INTO bench_event (kind, experiment_id, run_id, detail_json, at) VALUES (?, ?, ?, ?, ?)").run(e.kind, e.experiment_id ?? null, e.run_id ?? null, e.detail_json ?? null, e.at);
+	await write(db, "INSERT INTO bench_event (kind, experiment_id, run_id, detail_json, at) VALUES (?, ?, ?, ?, ?)", [e.kind, e.experiment_id ?? null, e.run_id ?? null, e.detail_json ?? null, e.at]);
 }
 
 export async function listEvents(db: AsyncDatabase, runId?: string): Promise<EventRow[]> {
@@ -175,33 +173,27 @@ export async function listEvents(db: AsyncDatabase, runId?: string): Promise<Eve
 }
 
 export async function insertRun(db: AsyncDatabase, r: { run_id: string; label: string; sample_id: string; created_at: string; notes?: string | null }): Promise<void> {
-	await db.prepare("INSERT OR IGNORE INTO bench_run (run_id, label, sample_id, created_at, notes) VALUES (?, ?, ?, ?, ?)").run(r.run_id, r.label, r.sample_id, r.created_at, r.notes ?? null);
+	await write(db, "INSERT OR IGNORE INTO bench_run (run_id, label, sample_id, created_at, notes) VALUES (?, ?, ?, ?, ?)", [r.run_id, r.label, r.sample_id, r.created_at, r.notes ?? null]);
 }
 
 export async function insertRunVariant(db: AsyncDatabase, runId: string, variantId: string): Promise<void> {
-	await db.prepare("INSERT OR IGNORE INTO bench_run_variant (run_id, variant_id) VALUES (?, ?)").run(runId, variantId);
+	await write(db, "INSERT OR IGNORE INTO bench_run_variant (run_id, variant_id) VALUES (?, ?)", [runId, variantId]);
 }
 
 export async function insertSample(db: AsyncDatabase, s: { sample_id: string; seed: string; rule_json: string; created_at: string }): Promise<void> {
-	await db.prepare("INSERT OR IGNORE INTO bench_sample (sample_id, seed, rule_json, created_at) VALUES (?, ?, ?, ?)").run(s.sample_id, s.seed, s.rule_json, s.created_at);
+	await write(db, "INSERT OR IGNORE INTO bench_sample (sample_id, seed, rule_json, created_at) VALUES (?, ?, ?, ?)", [s.sample_id, s.seed, s.rule_json, s.created_at]);
 }
 
 export async function insertSampleText(
 	db: AsyncDatabase,
 	s: { sample_id: string; text_sha256: string; order_no: number; kind: string; chars: number; format: string; half: string },
 ): Promise<void> {
-	await db
-		.prepare("INSERT OR IGNORE INTO bench_sample_text (sample_id, text_sha256, order_no, kind, chars, format, half) VALUES (?, ?, ?, ?, ?, ?, ?)")
-		.run(s.sample_id, s.text_sha256, s.order_no, s.kind, s.chars, s.format, s.half);
+	await write(db, "INSERT OR IGNORE INTO bench_sample_text (sample_id, text_sha256, order_no, kind, chars, format, half) VALUES (?, ?, ?, ?, ?, ?, ?)", [s.sample_id, s.text_sha256, s.order_no, s.kind, s.chars, s.format, s.half]);
 }
 
 export async function insertTextResult(db: AsyncDatabase, r: TextResultRow): Promise<void> {
-	await db
-		.prepare(
-			`INSERT OR IGNORE INTO bench_text_result (run_id, variant_id, text_sha256, experiment_id, rewrite_sha256, words_in, words_out, vale_json, vale_pass, pref_json, pref_pass, derive_version)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		.run(r.run_id, r.variant_id, r.text_sha256, r.experiment_id, r.rewrite_sha256, r.words_in, r.words_out, r.vale_json, r.vale_pass, r.pref_json, r.pref_pass, r.derive_version);
+	const cols = [r.run_id, r.variant_id, r.text_sha256, r.experiment_id, r.rewrite_sha256, r.words_in, r.words_out, r.vale_json, r.vale_pass, r.pref_json, r.pref_pass, r.derive_version];
+	await write(db, "INSERT OR IGNORE INTO bench_text_result (run_id, variant_id, text_sha256, experiment_id, rewrite_sha256, words_in, words_out, vale_json, vale_pass, pref_json, pref_pass, derive_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", cols);
 }
 
 export async function textResultsForRun(db: AsyncDatabase, runId: string): Promise<TextResultRow[]> {
@@ -212,15 +204,19 @@ export async function insertPair(
 	db: AsyncDatabase,
 	p: { pair_id: string; original_text_sha256: string; rewrite_sha256: string; judge_prompt_sha256: string; panel_version: string; writer_experiment_id: string | null },
 ): Promise<void> {
-	await db
-		.prepare("INSERT OR IGNORE INTO bench_pair (pair_id, original_text_sha256, rewrite_sha256, judge_prompt_sha256, panel_version, writer_experiment_id) VALUES (?, ?, ?, ?, ?, ?)")
-		.run(p.pair_id, p.original_text_sha256, p.rewrite_sha256, p.judge_prompt_sha256, p.panel_version, p.writer_experiment_id);
+	await write(db, "INSERT OR IGNORE INTO bench_pair (pair_id, original_text_sha256, rewrite_sha256, judge_prompt_sha256, panel_version, writer_experiment_id) VALUES (?, ?, ?, ?, ?, ?)", [
+		p.pair_id,
+		p.original_text_sha256,
+		p.rewrite_sha256,
+		p.judge_prompt_sha256,
+		p.panel_version,
+		p.writer_experiment_id,
+	]);
 }
 
 export async function insertVote(db: AsyncDatabase, v: VoteRow): Promise<void> {
-	await db
-		.prepare("INSERT OR IGNORE INTO bench_vote (vote_id, pair_id, judge_model_id, ord, reading, experiment_id, winner, reason, seconds, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-		.run(v.vote_id, v.pair_id, v.judge_model_id, v.ord, v.reading, v.experiment_id, v.winner, v.reason, v.seconds, v.cost_usd);
+	const cols = [v.vote_id, v.pair_id, v.judge_model_id, v.ord, v.reading, v.experiment_id, v.winner, v.reason, v.seconds, v.cost_usd];
+	await write(db, "INSERT OR IGNORE INTO bench_vote (vote_id, pair_id, judge_model_id, ord, reading, experiment_id, winner, reason, seconds, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", cols);
 }
 
 /** One row per stored vote of a run with the variant and original text it compares. */
@@ -243,9 +239,15 @@ export async function insertEloFit(
 	db: AsyncDatabase,
 	f: { fit_id: string; votes_sha256: string; method_version: string; params_json: string; ratings_json: string; interval_json: string; created_at: string },
 ): Promise<void> {
-	await db
-		.prepare("INSERT OR IGNORE INTO bench_elo_fit (fit_id, votes_sha256, method_version, params_json, ratings_json, interval_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-		.run(f.fit_id, f.votes_sha256, f.method_version, f.params_json, f.ratings_json, f.interval_json, f.created_at);
+	await write(db, "INSERT OR IGNORE INTO bench_elo_fit (fit_id, votes_sha256, method_version, params_json, ratings_json, interval_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+		f.fit_id,
+		f.votes_sha256,
+		f.method_version,
+		f.params_json,
+		f.ratings_json,
+		f.interval_json,
+		f.created_at,
+	]);
 }
 
 /** Usage rows of the successful call behind each text result of a run. */

@@ -4,10 +4,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { benchMain, parseBenchArgs } from "../../src/commands/bench.js";
-import type { ModelProvider, ProviderCallRequest, ProviderResponse } from "../../src/bench/provider.js";
-import type { VariantContext, VariantResult, VariantRunner } from "../../src/bench/variant-runner.js";
-import type { ValeChecker, ValeSummary } from "../../src/bench/vale.js";
 import { textSha256 } from "../../src/bench/hash.js";
+import { copyAndCallRunner as runner, fakeVale as vale, OfflineProvider as EchoProvider } from "./bench-fixtures.js";
 
 let tmp: string;
 let savedDb: string | undefined;
@@ -21,34 +19,6 @@ afterEach(() => {
 	else process.env["PROSPECTOR_DB_PATH"] = savedDb;
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
-
-class EchoProvider implements ModelProvider {
-	readonly name = "echo";
-	calls = 0;
-	async complete(req: ProviderCallRequest): Promise<ProviderResponse> {
-		this.calls++;
-		let text: string;
-		if (req.settings.model.startsWith("judge") || req.settings.model.startsWith("pref")) {
-			text = req.settings.model.startsWith("pref") ? JSON.stringify({ items: { facts: { verdict: "pass", evidence: "ok" } } }) : JSON.stringify({ better: "B" });
-		} else {
-			text = req.user.slice(req.user.lastIndexOf("\n\n") + 2).replaceAll("very ", "");
-		}
-		const requestBody = JSON.stringify({ model: req.settings.model, system: req.system, user: req.user, max_tokens: req.settings.maxTokens });
-		return { status: "ok", httpStatus: 200, error: null, finishReason: "stop", text, rawBody: JSON.stringify({ text }), requestBody, usage: { prompt_tokens: 50, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 30 } } };
-	}
-	extractText(rawBody: string): string {
-		return (JSON.parse(rawBody) as { text: string }).text;
-	}
-}
-
-const runner: VariantRunner = {
-	async run(ctx: VariantContext): Promise<VariantResult> {
-		if (ctx.variant.name === "v0-copy") return { rewrite: ctx.text, rewrites: [ctx.text], trace: null };
-		const r = await ctx.callModel({ modelId: ctx.variant.writerModel ?? "writer-cheap", system: ctx.variant.systemPrompt, staticInstructions: ctx.variant.staticInstructions, text: ctx.text, draw: 0 });
-		return { rewrite: r.text, rewrites: [r.text], trace: null };
-	},
-};
-const vale: ValeChecker = { check: async (text: string): Promise<ValeSummary> => ({ passed: !text.includes("very"), errors: 0, warnings: text.includes("very") ? 1 : 0, suggestions: 0, totalAlerts: text.includes("very") ? 1 : 0, byRule: {} }) };
 
 function writeFixture(dir: string): string {
 	const corpus = path.join(dir, "corpus.jsonl");
