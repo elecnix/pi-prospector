@@ -79,6 +79,14 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("reads a backtick substitution inside double quotes", () => {
+		assert.deepEqual(shellStatements('echo "a `date` b"')[0]![1]!.subs, ["date"]);
+	});
+
+	it("splits a redirection glued to the word before it", () => {
+		assert.deepEqual(shellStatements("cat a.md>b.md 2>/dev/null")[0]!.map((w) => w.text), ["cat", "a.md", ">", "b.md", "2>", "/dev/null"]);
+	});
+
 	it("reads redirections as operators with a target", () => {
 		const [words] = shellStatements(`cat >"$F" 2>&1`);
 		assert.deepEqual(words!.map((w) => [w.text, w.redirect]), [["cat", null], [">", ">"], ["$F", null], ["2>&", "2>&"], ["1", null]]);
@@ -136,6 +144,11 @@ describe("readShellCommand: gh", () => {
 		assert.deepEqual(sent(`timeout -k 5 30 gh pr comment 1 --body "Done."`), [["pr_comment", "Done."]]);
 		assert.deepEqual(sent(`env -u PAGER GH_HOST=example.com gh pr comment 1 --body "Done."`), [["pr_comment", "Done."]]);
 		assert.deepEqual(sent(`timeout --signal=KILL 30s git commit -m "fix: retries"`), [["commit_message", "fix: retries"]]);
+		assert.deepEqual(sent(`sudo -Eu builder gh pr create --title "fix: retries"`), [["pr_title", "fix: retries"]]);
+	});
+
+	it("reads a body file named in a backtick substitution inside double quotes", () => {
+		assert.deepEqual(consumerKeys('gh pr comment 1 --body "`cat reply.md`"'), ["reply.md"]);
 	});
 
 	it("reads nothing from a command that only mentions gh", () => {
@@ -213,6 +226,10 @@ describe("readShellCommand: file writes", () => {
 		assert.deepEqual(r.writes.map((w) => [w.key, w.text, w.append]), [["notes.md", "A", false], ["notes.md", "B", true], ["log.md", "C", true]]);
 	});
 
+	it("reads a tee target glued to a redirection", () => {
+		assert.deepEqual(readShellCommand(`cat <<'EOF' | tee notes.md>/dev/null\nA\nEOF`).writes.map((w) => w.key), ["notes.md"]);
+	});
+
 	it("writes nothing for a heredoc fed to an interpreter", () => {
 		const r = readShellCommand(`python3 - <<'PY'\nprint("hello")\nPY`);
 		assert.deepEqual([r.texts, r.writes, r.consumers], [[], [], []]);
@@ -266,6 +283,11 @@ describe("proseOf", () => {
 	it("drops fenced code blocks, trailers and the attribution line, and keeps inline code and the signature", () => {
 		const raw = "From: test-agent\n\nRun `make` once.\n\n```bash\nmake test\n```\n\n~~~\nraw\n~~~\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nCo-Authored-By: Someone <x@example.com>";
 		assert.deepEqual(proseOf(raw, "markdown"), { text: "From: test-agent\n\nRun `make` once.", codeBlocksRemoved: 2 });
+	});
+
+	it("drops trailers and the attribution line from HTML too", () => {
+		const html = '<p>Done.</p><p>Co-Authored-By: Someone &lt;x@example.com&gt;</p><p>🤖 Generated with <a href="https://claude.com/claude-code">Claude Code</a></p>';
+		assert.equal(proseOf(html, "html").text, "Done.");
 	});
 
 	it("keeps the visible text of an HTML page and drops scripts, styles and pre blocks", () => {
@@ -356,6 +378,24 @@ describe("findWritingTexts", () => {
 		assert.deepEqual(all.map((t) => t.kind), ["pr_comment", "pr_comment", "pr_comment"]);
 	});
 
+	it("records a sent file as the reader got it, with later edits applied", () => {
+		const all = texts(
+			exchange("write", { file_path: "/tmp/p.md", content: PROSE }),
+			exchange("edit", { file_path: "/tmp/p.md", old_string: "three attempts", new_string: "four attempts" }),
+			bash(`gh pr create --title "fix: retries" --body-file /tmp/p.md`),
+		);
+		const body = all.filter((t) => t.kind === "pr_body");
+		assert.deepEqual(body.map((t) => [t.via, t.text, t.replaces]), [
+			["file_write", PROSE.replace("three attempts", "four attempts"), null],
+			["file_edit", "four attempts", "three attempts"],
+		]);
+	});
+
+	it("records a release title sent in a gh api JSON payload as plain text", () => {
+		const all = texts(bash(`cat > rel.json <<'EOF'\n{"tag_name":"v1.2.0","name":"v1.2.0","body":"Adds retries."}\nEOF\ngh api repos/acme/widgets/releases --input rel.json`));
+		assert.deepEqual(all.map((t) => [t.kind, t.format]), [["release_title", "plain"], ["release_notes", "markdown"]]);
+	});
+
 	it("records a prose file as a document and skips code and data files", () => {
 		const all = texts(
 			exchange("write", { file_path: "/repo/docs/retries.md", content: PROSE }),
@@ -415,7 +455,7 @@ describe("readPythonScript", () => {
 	});
 
 	it("reads replacements from .replace, a helper, and a list of pairs", () => {
-		const r = readPythonScript(`s = open(p).read()\ns = s.replace("Old one.", "New one.")\nrep("Old two.", "New two.")\nfor a, b in [("Old three.", "New three.")]:\n    s = s.replace(a, b)`);
+		const r = readPythonScript(`s = open(p).read()\ndef rep(a, b):\n    global s\n    s = s.replace(a, b)\ns = s.replace("Old one.", "New one.")\nrep("Old two.", "New two.")\nfor a, b in [("Old three.", "New three.")]:\n    s = s.replace(a, b)`);
 		assert.deepEqual(r.replacements.map(({ text, replaces }) => ({ text, replaces })), [
 			{ text: "New one.", replaces: "Old one." },
 			{ text: "New two.", replaces: "Old two." },
@@ -442,6 +482,34 @@ describe("readPythonScript", () => {
 		]);
 		assert.deepEqual(r.bodies, []);
 		assert.equal(r.readsFile, true);
+	});
+
+	it("takes replacements only on the text of the file the script read", () => {
+		const r = readPythonScript(`import re\ns = open(p).read()\ntitle = name.replace("_", " ")\ns = re.sub(r"\\s+", " ", s)\nswap("a", "b")\ns = s.replace("Old line.", "New line.")\nout = open(q).read_text().replace("Old two.", "New two.")`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => ({ text, replaces })), [
+			{ text: "New line.", replaces: "Old line." },
+			{ text: "New two.", replaces: "Old two." },
+		]);
+	});
+
+	it("finds the read on a line that holds several statements", () => {
+		const r = readPythonScript(`import sys\np=sys.argv[1]; s=open(p).read()\nold="Old line."\nnew="New line."\nopen(p,"w").write(s.replace(old,new))`);
+		assert.deepEqual(r.replacements.map((x) => x.text), ["New line."]);
+	});
+
+	it("counts a read that passes arguments", () => {
+		const r = readPythonScript(`from pathlib import Path\nbody = Path(p).read_text(encoding="utf-8")\nbody = body.replace("Old.", "New.")\nPath(p).write_text(Path(p).read_text(encoding="utf-8").replace("Old two.", "New two."))`);
+		assert.deepEqual(r.replacements.map((x) => x.text), ["New.", "New two."]);
+	});
+
+	it("lets a later key assignment win over the dict literal", () => {
+		assert.deepEqual(readPythonScript(`import json\np = {"title": "Draft"}\np["title"] = "Final"\njson.dump(p, f)`).payload, { title: "Final" });
+	});
+
+	it("reads only the dump that writes the payload, not a debug print", () => {
+		const r = readPythonScript(`import json, sys\nprint(json.dumps({"title": "debug"}))\npayload = {"title": "Real"}\njson.dump(payload, open(sys.argv[1], "w"))`);
+		assert.deepEqual(r.payload, { title: "Real" });
+		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps({"title": "debug"}))\nopen(p, "w").write(json.dumps({"title": "Real"}))`).payload, { title: "Real" });
 	});
 
 	it("lists the path literals the script names", () => {

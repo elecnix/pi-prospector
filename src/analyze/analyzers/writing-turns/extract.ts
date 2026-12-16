@@ -32,8 +32,17 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 /** Lines a machine appends to a text, which no reader reads as the author's prose. */
 const BOILERPLATE_LINES: readonly RegExp[] = [
 	/^\s*(?:co-authored-by|signed-off-by|reviewed-by|change-id)\s*:/i,
-	/^\s*🤖\s*generated with \[claude code\]/i,
+	// The Markdown line, and the same line once an HTML page's tags are out.
+	/^\s*🤖\s*generated with \[?claude code\b/i,
 ];
+
+/** The text without the boilerplate lines an agent appends. */
+function dropBoilerplate(text: string): string {
+	return text
+		.split("\n")
+		.filter((line) => !BOILERPLATE_LINES.some((re) => re.test(line)))
+		.join("\n");
+}
 
 /** Remove fenced code blocks from Markdown, counting them. An unclosed fence runs to the end. */
 function dropFences(text: string): { text: string; removed: number } {
@@ -107,7 +116,7 @@ function htmlProse(html: string): ProseExtraction {
 			return "\n";
 		});
 	const text = decodeEntities(withoutCode.replace(HTML_BLOCK_TAGS, "\n").replace(/<[^>]+>/g, ""));
-	return { text: tidy(text), codeBlocksRemoved: removed };
+	return { text: tidy(dropBoilerplate(text)), codeBlocksRemoved: removed };
 }
 
 /** Trim each line's trailing space and collapse runs of blank lines. */
@@ -125,11 +134,7 @@ export function proseOf(raw: string, format: TextFormat): ProseExtraction {
 	const normalized = raw.replace(/\r\n?/g, "\n");
 	if (format === "html") return htmlProse(normalized);
 	const { text, removed } = format === "markdown" ? dropFences(normalized) : { text: normalized, removed: 0 };
-	const kept = text
-		.split("\n")
-		.filter((line) => !BOILERPLATE_LINES.some((re) => re.test(line)))
-		.join("\n");
-	return { text: tidy(kept), codeBlocksRemoved: removed };
+	return { text: tidy(dropBoilerplate(text)), codeBlocksRemoved: removed };
 }
 
 /** The format a file's text is written in, from its extension. */

@@ -270,14 +270,27 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 			.pop();
 		if (draft) links.set(draft, c);
 	}
+	// A full write that edits change before the send reaches the reader with
+	// those edits applied; each edit still records its own passage.
+	const asSent = (w: FileWrite, c: FileConsumer): string => {
+		if (!w.overwrites) return w.text;
+		let text = w.text;
+		for (const e of writes) {
+			if (e === w || e.overwrites || e.replaces === null || !after(w, e) || !feeds(e, c)) continue;
+			const at = text.indexOf(e.replaces);
+			if (at >= 0) text = text.slice(0, at) + e.text + text.slice(at + e.replaces.length);
+		}
+		return text;
+	};
 	for (const w of writes) {
 		const consumer = links.get(w);
 		if (consumer) {
+			const raw = asSent(w, consumer);
 			if (consumer.reader.as === "text") {
 				const r = consumer.reader;
-				drafts.push({ inv: w.inv, kind: r.kind, audience: r.audience, via: w.via, field: r.field, path: w.path, format: r.format, raw: w.text, replaces: w.replaces, consumer: consumer.inv });
+				drafts.push({ inv: w.inv, kind: r.kind, audience: r.audience, via: w.via, field: r.field, path: w.path, format: r.format, raw, replaces: w.replaces, consumer: consumer.inv });
 			} else {
-				const payload = parseJsonObject(w.text);
+				const payload = parseJsonObject(raw);
 				if (!payload) continue;
 				for (const t of consumer.reader.read(payload)) {
 					drafts.push({ inv: w.inv, kind: t.kind, audience: t.audience, via: w.via, field: t.field, path: w.path, format: t.format, raw: t.value, replaces: null, consumer: consumer.inv });

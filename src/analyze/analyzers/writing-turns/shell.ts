@@ -326,6 +326,12 @@ export function shellStatements(skeleton: string): ShellWord[][] {
 					subs.push(s.slice(j + 2, close));
 					text += s.slice(j, close + 1);
 					j = close;
+				} else if (c === "`") {
+					const close = s.indexOf("`", j + 1);
+					const stop = close < 0 || close >= end ? end : close;
+					subs.push(s.slice(j + 1, stop));
+					text += s.slice(j, Math.min(stop + 1, end));
+					j = stop;
 				} else text += c;
 			}
 			started = true;
@@ -364,11 +370,16 @@ export function shellStatements(skeleton: string): ShellWord[][] {
 			}
 		}
 		const redirect = /^(?:&>>?|[0-9]*>>|[0-9]*>\||[0-9]*>&?|[0-9]*<(?!<))/.exec(s.slice(i));
-		if (redirect && (!started || /^[0-9]+$/.test(text))) {
-			const op = (started ? text : "") + redirect[0];
-			text = "";
-			subs = [];
-			started = false;
+		// An unquoted `>` or `<` ends the word before it. Digits that open the
+		// operator name a descriptor only when they are the whole word so far.
+		const digitsOnly = started && /^[0-9]+$/.test(text);
+		if (redirect && !(started && !digitsOnly && /^[0-9]/.test(redirect[0]))) {
+			const op = (digitsOnly ? text : "") + redirect[0];
+			if (digitsOnly) {
+				text = "";
+				subs = [];
+				started = false;
+			} else endWord();
 			words.push({ text: op, subs: [], redirect: op, pipe: false });
 			i += redirect[0].length - 1;
 			continue;
@@ -455,7 +466,9 @@ export function splitStatement(words: readonly ShellWord[]): { assignments: Arra
 				const option = words[i]!.text;
 				i++;
 				if (option === "--") break;
-				if (wrapper.valued.includes(option)) i++;
+				// `-Eu root`: in a cluster of short options, the last one may take the value.
+				const cluster = /^-[A-Za-z]{2,}$/.test(option) && wrapper.valued.includes(`-${option.slice(-1)}`);
+				if (wrapper.valued.includes(option) || cluster) i++;
 			}
 			i += wrapper.operands;
 			continue;

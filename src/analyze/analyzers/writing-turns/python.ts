@@ -116,43 +116,46 @@ export function readPythonScript(src: string): PythonReading {
 	};
 	const REF = "(__S\\d+__|[A-Za-z_][A-Za-z0-9_]*)";
 
-	// The payload is the object a `json.dump` writes: a dict literal, a
-	// `dict(…)` call, or a variable bound to one, with the items the script set
-	// on it by key before the dump. Another dict in the script is not read.
+	// The payload is the object the script writes as JSON: the last
+	// `json.dump` to a file or `.write(json.dumps(…))`, or the last
+	// `json.dumps` when the script writes none, so a debug print of another
+	// dict is not read. Its fields are those of a dict literal, a `dict(…)`
+	// call, or the dict bound to the dumped variable, with the items set on it
+	// by key before the dump. As in Python, a later assignment wins.
 	const fields: Record<string, string> = {};
-	let dumpAt = 0;
-	const take = (name: string, ref: string): void => {
-		if (!PAYLOAD_FIELDS.has(name) || Object.hasOwn(fields, name)) return;
-		const n = literalAt(ref, dumpAt);
-		if (n === undefined) return;
-		fields[name] = literals[n]!.value;
-		used.add(n);
-	};
-	const readObject = (span: string): void => {
-		// `"title": …` in a dict literal, and `title=…` in `dict(…)`.
-		for (const m of span.matchAll(/__S(\d+)__\s*:\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(lit(m[1]!).value, m[2]!);
+	const assigned: Array<{ name: string; ref: string; at: number }> = [];
+	const readObject = (span: string, offset: number): void => {
+		for (const m of span.matchAll(new RegExp(`__S(\\d+)__\\s*:\\s*${REF}`, "g"))) assigned.push({ name: lit(m[1]!).value, ref: m[2]!, at: offset + m.index });
 		if (/^dict\s*\(/.test(span)) {
-			for (const m of span.matchAll(/[(,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(m[1]!, m[2]!);
+			for (const m of span.matchAll(new RegExp(`[(,]\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*${REF}`, "g"))) assigned.push({ name: m[1]!, ref: m[2]!, at: offset + m.index });
 		}
 	};
-	for (const dump of code.matchAll(/\bjson\.dumps?\s*\(\s*/g)) {
-		dumpAt = dump.index;
-		const start = dump.index + dump[0].length;
-		const literal = objectAt(code, start);
-		if (literal !== null) {
-			readObject(literal);
-			continue;
+	const dumps = [...code.matchAll(/\bjson\.(dumps?)\s*\(\s*/g)].map((m) => ({
+		index: m.index,
+		start: m.index + m[0].length,
+		toFile: m[1] === "dump" || /\.write\s*\(\s*$/.test(code.slice(0, m.index)),
+	}));
+	const dump = dumps.filter((d) => d.toFile).pop() ?? dumps.pop();
+	if (dump) {
+		const literal = objectAt(code, dump.start);
+		const name = literal === null ? /^[A-Za-z_][A-Za-z0-9_]*/.exec(code.slice(dump.start))?.[0] : undefined;
+		if (literal !== null) readObject(literal, dump.start);
+		else if (name !== undefined) {
+			const before = code.slice(0, dump.index);
+			const bound = [...before.matchAll(new RegExp(`\\b${name}\\s*=\\s*(?=\\{|dict\\s*\\()`, "g"))].pop();
+			const from = bound ? bound.index + bound[0].length : 0;
+			const object = bound ? objectAt(code, from) : null;
+			if (object !== null) readObject(object, from);
+			for (const m of before.matchAll(new RegExp(`\\b${name}\\s*\\[\\s*__S(\\d+)__\\s*\\]\\s*=\\s*${REF}`, "g"))) {
+				if (m.index >= from) assigned.push({ name: lit(m[1]!).value, ref: m[2]!, at: m.index });
+			}
 		}
-		const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(code.slice(start))?.[0];
-		if (name === undefined) continue;
-		const before = code.slice(0, dump.index);
-		const bound = [...before.matchAll(new RegExp(`\\b${name}\\s*=\\s*(?=\\{|dict\\s*\\()`, "g"))].pop();
-		if (bound) {
-			const object = objectAt(code, bound.index + bound[0].length);
-			if (object !== null) readObject(object);
-		}
-		for (const m of before.matchAll(new RegExp(`\\b${name}\\s*\\[\\s*__S(\\d+)__\\s*\\]\\s*=\\s*(__S\\d+__|[A-Za-z_][A-Za-z0-9_]*)`, "g"))) {
-			take(lit(m[1]!).value, m[2]!);
+		for (const a of assigned.sort((x, y) => x.at - y.at)) {
+			if (!PAYLOAD_FIELDS.has(a.name)) continue;
+			const n = literalAt(a.ref, a.at);
+			if (n === undefined) continue;
+			fields[a.name] = literals[n]!.value;
+			used.add(n);
 		}
 	}
 	const payload = Object.keys(fields).length > 0 ? fields : null;
@@ -166,11 +169,40 @@ export function readPythonScript(src: string): PythonReading {
 		used.add(now);
 		replacements.push({ text: literals[now]!.value, replaces: literals[old]!.value, at });
 	};
-	for (const m of code.matchAll(new RegExp(`\\b(?:replace|rep|sub|swap|edit|patch)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) pair(m[1]!, m[2]!, m.index);
-	// A list of `(old, new)` pairs fed to `.replace`: a pair is a tuple that
-	// opens a list or follows another item, never the arguments of a call such
-	// as `open(path, "w")`.
-	if (/\.replace\s*\(/.test(code)) {
+	// A replacement edits the text of a file the script read: a variable bound
+	// to `.read()` or `.read_text()`, or to a `.replace` on one, or a `.replace`
+	// chained on the read itself. A helper the script defines around `.replace`
+	// counts too. `re.sub` takes a pattern rather than a passage, and a
+	// `.replace` on any other string is not an edit of the file.
+	const fileText = new Set<string>();
+	// The name opens a statement, so `p = argv[1]; s = open(p).read()` binds `s`.
+	for (const m of code.matchAll(/(?:^|;)[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(?!=)[^\n;]*\.read(?:_text)?\s*\([^()\n]*\)/gm)) fileText.add(m[1]!);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const m of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.replace\s*\(/g)) {
+			if (fileText.has(m[2]!) && !fileText.has(m[1]!)) {
+				fileText.add(m[1]!);
+				grew = true;
+			}
+		}
+	}
+	const helpers = new Set<string>();
+	for (const m of code.matchAll(/^([ \t]*)def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)) {
+		const rest = code.slice(m.index + m[0].length);
+		const end = rest.search(new RegExp(`\\n[ \\t]{0,${m[1]!.length}}(?=\\S)`));
+		if (/\.replace\s*\(/.test(end < 0 ? rest : rest.slice(0, end))) helpers.add(m[2]!);
+	}
+	for (const m of code.matchAll(new RegExp(`(?:\\b([A-Za-z_][A-Za-z0-9_]*)|(\\.read(?:_text)?\\s*\\([^()\\n]*\\)))\\s*\\.replace\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
+		if (m[2] !== undefined || fileText.has(m[1]!)) pair(m[3]!, m[4]!, m.index);
+	}
+	for (const m of code.matchAll(new RegExp(`(?<![.\\w])([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
+		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index);
+	}
+	// A list of `(old, new)` pairs fed to such a `.replace`: a pair is a tuple
+	// that opens a list or follows another item, never the arguments of a call
+	// such as `open(path, "w")`.
+	const editsFileText = helpers.size > 0 || [...code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.replace\s*\(/g)].some((m) => fileText.has(m[1]!));
+	if (editsFileText) {
 		for (const m of code.matchAll(/[[(,]\s*\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*\)/g)) pair(`__S${m[1]}__`, `__S${m[2]}__`, m.index);
 	}
 

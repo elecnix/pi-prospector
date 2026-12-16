@@ -290,14 +290,14 @@ export function readShellCommand(command: string): ShellReading {
 			const kind = kinds[f.name];
 			if (!kind) continue;
 			const value: Value = f.typed && f.word.text.startsWith("@") ? fileValue({ ...f.word, text: f.word.text.slice(1) }) : valueOf(f.word);
-			emitText(kind, f.name, value, stdin, kind.endsWith("_title") ? "plain" : "markdown");
+			emitText(kind, f.name, value, stdin, formatOfKind(kind));
 		}
 		if (input) {
 			emitJson(fileValue(input), stdin, (payload) => {
 				const out: ToolText[] = [];
 				for (const [name, kind] of Object.entries(kinds)) {
 					const v = payload[name];
-					if (typeof v === "string" && v.trim()) out.push({ field: name, kind, audience: "person", format: name === "title" ? "plain" : "markdown", value: v });
+					if (typeof v === "string" && v.trim()) out.push({ field: name, kind, audience: "person", format: formatOfKind(kind), value: v });
 				}
 				return out;
 			});
@@ -414,17 +414,27 @@ export function readShellCommand(command: string): ShellReading {
 		for (let k = 0; k < part.length; k++) {
 			const op = part[k]!.redirect;
 			if (op === null || !part[k + 1]) continue;
-			if (/^(?:1?>|1?>>|1?>\||&>|&>>)$/.test(op)) out.push({ key: keyOf(part[k + 1]!.text), append: op.endsWith(">>") });
+			const key = keyOf(part[k + 1]!.text);
+			if (/^(?:1?>|1?>>|1?>\||&>|&>>)$/.test(op) && !isDevice(key)) out.push({ key, append: op.endsWith(">>") });
 		}
 		return out;
 	};
 
 	const teeTargets = (part: readonly ShellWord[]): Array<{ key: string; append: boolean }> => {
 		const append = part.some((w) => w.text === "-a" || w.text === "--append");
-		return part
-			.slice(1)
-			.filter((w) => !w.text.startsWith("-") && w.redirect === null)
-			.map((w) => ({ key: keyOf(w.text), append }));
+		const out: Array<{ key: string; append: boolean }> = [];
+		for (let k = 1; k < part.length; k++) {
+			const w = part[k]!;
+			// A redirection and its target are tee's own stdout, not a file it copies to.
+			if (w.redirect !== null) {
+				k++;
+				continue;
+			}
+			if (w.text.startsWith("-") || heredocIndexOf(w) !== null) continue;
+			const key = keyOf(w.text);
+			if (!isDevice(key)) out.push({ key, append });
+		}
+		return out;
 	};
 
 	/**
@@ -532,4 +542,14 @@ export function ghApiKinds(endpoint: string, method: string, fieldNames: readonl
 	if (/\/issues(?:\/\d+)?$/.test(path)) return { title: "issue_title", body: "issue_body" };
 	if (/\/releases(?:\/\d+)?$/.test(path)) return { name: "release_title", body: "release_notes" };
 	return null;
+}
+
+/** A title is one line of plain text; every other field may hold Markdown. */
+function formatOfKind(kind: string): TextFormat {
+	return kind.endsWith("_title") ? "plain" : "markdown";
+}
+
+/** A device such as `/dev/null` takes output but holds no file a reader gets. */
+function isDevice(key: string): boolean {
+	return key.startsWith("/dev/");
 }
