@@ -90,6 +90,8 @@ export const EXCLUSION_REASONS: readonly string[] = [
  */
 export const FINGERPRINT_EXCLUDED: Readonly<Record<string, string>> = {
 	"tool-batching": NOT_YET_DECIDED,
+	// Its nodes carry the texts themselves; whether a count per kind belongs in a shared fingerprint is still open.
+	"writing-turns": NOT_YET_DECIDED,
 	// It reads only rule-shaped proposals still open, so accepting or rejecting proposals changes its counts.
 	"request-classes": MODEL_NAMED_CLASSES,
 	"secret-leak": SECRET_SCANNER,

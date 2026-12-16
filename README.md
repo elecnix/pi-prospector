@@ -340,6 +340,32 @@ Records the git commands that publish work: commits, pushes, and pull request me
 
 Source: [`git-commands/index.ts`](./src/analyze/analyzers/git-commands/index.ts) · detection in [`detect.ts`](./src/analyze/analyzers/git-commands/detect.ts) · failure markers in [`config.ts`](./src/analyze/analyzers/git-commands/config.ts).
 
+### writing-turns: the texts a model wrote for a reader (deterministic)
+
+Collects each text a model wrote through a tool for someone to read later, with the text itself. That covers a pull request title, body, comment or review, a commit message, an issue, a ticket, a card, a Slack reply, a question, a plan, a document, and a message to another agent.
+
+A chat reply is not a writing turn, and neither is command output or a write of code. Each text records its session, the message and the call that wrote it, the tool, the kind of text, who reads it (`person` or `agent`), the model the transcript names, and whether the call worked.
+
+An agent seldom passes a body as a plain flag, so the shell command is read for the paths a text takes:
+
+- a heredoc sent to `--body`;
+- a heredoc written to a temporary file that a later `--body-file`, `-F body=@file` or `--args "$(cat file)"` sends;
+- a Python heredoc that dumps a ticket payload or rewrites a body file.
+
+A file takes the kind of the first later call that sends it, in the same command or in a later one. A Markdown or HTML file that nothing sends is a document.
+
+An edit records the new passage and the passage it replaced. Fenced code blocks, git trailers and the attribution line come out of the text, and inline code stays.
+
+One metric node per text, anchored to the message whose call wrote it. No model is called and nothing is proposed. The `corpus` output writes the texts as JSON lines, filtered by day, audience and kind:
+
+```bash
+prospect output writing-turns:corpus --since 2026-10-01 --audience person --out ~/private/corpus
+```
+
+The lines hold the texts themselves, so write them somewhere private. The definitions print with `prospect metrics --analyzer writing-turns`.
+
+Source: [`writing-turns/index.ts`](./src/analyze/analyzers/writing-turns/index.ts) · tool arguments in [`tools.ts`](./src/analyze/analyzers/writing-turns/tools.ts) · shell commands in [`read-shell.ts`](./src/analyze/analyzers/writing-turns/read-shell.ts) and [`shell.ts`](./src/analyze/analyzers/writing-turns/shell.ts) · Python scripts in [`python.ts`](./src/analyze/analyzers/writing-turns/python.ts) · links and records in [`detect.ts`](./src/analyze/analyzers/writing-turns/detect.ts).
+
 ### repo-identity: the repository a session worked in (deterministic)
 
 Gives each session one repository key, `host/owner/name` in lowercase. The host records only the working directory, and a directory name says little: a worktree is named for a branch and a folder layout is one person's habit. The analyzer reads the forge address the session's own git commands touched. In order of strength, these are the remote that `git remote`, `git push`, `git fetch` or `git pull` printed, a pull request URL that a `gh pr` command printed, the `--repo` flag of a `gh` command, and an address written in `git clone` or `git remote add`. The working directory scopes the hints: a command that ran elsewhere (`cd /elsewhere && git push`, `git -C /elsewhere`) says nothing about this session. Credentials in an address are dropped. A session with no hint has a null key and the basis `none`, because a key guessed from a folder name would count the session under the wrong repository. The node also stores the name of the working directory, the number of hints behind the key, and an edge to the message that contains the first one. No model is called and nothing is proposed. The definitions print with `prospect metrics --analyzer repo-identity`.

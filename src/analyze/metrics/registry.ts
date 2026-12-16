@@ -53,6 +53,7 @@ import { metrics as ruleRestatement } from "../analyzers/rule-restatement/metric
 import { metrics as phaseTrajectory } from "../analyzers/phase-trajectory/metrics.js";
 import { metrics as planCompliance } from "../analyzers/plan-compliance/metrics.js";
 import { metrics as prOpened } from "../analyzers/pr-opened/metrics.js";
+import { metrics as writingTurns } from "../analyzers/writing-turns/metrics.js";
 import { metrics as secretLeak } from "../analyzers/secret-leak/metrics.js";
 import { metrics as secretScanner } from "../analyzers/secret-scanner/metrics.js";
 import { metrics as sessionEnding } from "../analyzers/session-ending/metrics.js";
@@ -135,6 +136,7 @@ const SOURCES: ReadonlyArray<{ owner: string; metrics: MetricDefinition[] }> = [
 	{ owner: "turn-pair-llm", metrics: turnPairLlm },
 	{ owner: "uncompleted-leads", metrics: uncompletedLeads },
 	{ owner: "verification-commands", metrics: verificationCommands },
+	{ owner: "writing-turns", metrics: writingTurns },
 ];
 
 /**

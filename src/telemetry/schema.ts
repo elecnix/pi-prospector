@@ -46,6 +46,7 @@ export const KNOWN_ANALYZER_IDS = [
 	"skill-use",
 	"attention-gaps",
 	"git-commands",
+	"writing-turns",
 	"activity-windows",
 	"delegation-outcomes",
 	"message-answers",

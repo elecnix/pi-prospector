@@ -1,0 +1,334 @@
+/**
+ * Writing-turn detection: every tool call in which the model wrote text for a
+ * reader, and the text it wrote.
+ *
+ * A model writes for a reader in three ways, and each is read differently:
+ *
+ *   - **a tool argument**: a card's text, a Slack reply, a ticket's
+ *     description, a plan, a question. The tool table in `tools.ts` names the
+ *     tools and their prose arguments;
+ *   - **a shell command**: a pull request body, a comment, a commit message, a
+ *     ticket sent through `mcporter`. `read-shell.ts` reads the command;
+ *   - **a file**: a Markdown or HTML document, or a body file that a later
+ *     command sends to a reader. A file's kind is the kind of the first
+ *     command that reads it, and a file nothing reads is a document when its
+ *     extension says it holds prose.
+ *
+ * A chat reply is not a writing turn: the conversation is where the model
+ * talks to the person it works for, and the corpus is about the text it leaves
+ * behind for others. Neither is command output, nor a write of code or data.
+ */
+
+import { Type, type Static } from "typebox";
+import type { MessageRow } from "../../types.js";
+import { buildToolStream, type ToolInvocation } from "../../tool-stream.js";
+import { shortHash } from "../../input-hash.js";
+import { DEFAULT_WRITING_TURNS_CONFIG, type WritingTurnsConfig } from "./config.js";
+import { extensionOf, formatOfPath, isProseLike, looksLikeHtml, parseJsonObject, proseOf, TextFormat } from "./extract.js";
+import { readShellCommand, type FileReader } from "./read-shell.js";
+import { Audience, toolNameParts, toolTexts, WritingKind } from "./tools.js";
+
+export const WritingVia = Type.Union([
+	Type.Literal("tool_argument"),
+	Type.Literal("shell_flag"),
+	Type.Literal("heredoc"),
+	Type.Literal("script_literal"),
+	Type.Literal("file_write"),
+	Type.Literal("file_edit"),
+]);
+
+export const WritingText = Type.Object({
+	/** Stable id of this text: the session, the call, the field, and its place among the call's texts. */
+	text_id: Type.String(),
+	session_id: Type.String(),
+	/** The assistant message that issued the call. */
+	message_id: Type.String(),
+	/** The position of that message in the session, from 0. */
+	message_index: Type.Number(),
+	/** The provider's tool-call id, or "" when the transcript recorded none. */
+	call_id: Type.String(),
+	tool: Type.String(),
+	timestamp: Type.Union([Type.String(), Type.Null()]),
+	/** The model that wrote the text, or null when the transcript did not record it. */
+	model: Type.Union([Type.String(), Type.Null()]),
+	kind: WritingKind,
+	audience: Audience,
+	via: WritingVia,
+	/** The argument, flag or field that held the text. */
+	field: Type.String(),
+	/** The file the text was written to, as the call named it, or null. */
+	path: Type.Union([Type.String(), Type.Null()]),
+	/** What sort of document a file is, from its path, or null for a text that is not a file. */
+	doc_role: Type.Union([Type.String(), Type.Null()]),
+	format: TextFormat,
+	/** The call that sent the file to its reader, when a later command read it. */
+	consumed_by_call_id: Type.Union([Type.String(), Type.Null()]),
+	/** How the call ended: it succeeded, the tool reported an error, or no result was recorded. */
+	outcome: Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("unanswered")]),
+	/** The prose, with code blocks and boilerplate lines taken out. */
+	text: Type.String(),
+	/** For an edit, the prose of the text it replaced. */
+	replaces: Type.Union([Type.String(), Type.Null()]),
+	raw_chars: Type.Number(),
+	code_blocks_removed: Type.Number(),
+	truncated: Type.Boolean(),
+	/** Hash of the prose, to find a text written twice. */
+	text_hash: Type.String(),
+});
+export type WritingText = Static<typeof WritingText>;
+
+/** One file write or edit, waiting for a later command to say what the file is for. */
+type FileWrite = {
+	ordinal: number;
+	order: number;
+	inv: ToolInvocation;
+	key: string;
+	path: string;
+	text: string;
+	replaces: string | null;
+	via: "heredoc" | "script_literal" | "file_write" | "file_edit";
+	field: string;
+};
+
+type FileConsumer = { ordinal: number; order: number; inv: ToolInvocation; key: string; reader: FileReader };
+
+/** A text before it becomes a record: what the call said, and what kind of text it is. */
+type Draft = {
+	inv: ToolInvocation;
+	kind: WritingKind;
+	audience: Audience;
+	via: Static<typeof WritingVia>;
+	field: string;
+	path: string | null;
+	format: TextFormat;
+	raw: string;
+	replaces: string | null;
+	consumer: ToolInvocation | null;
+};
+
+/** The file's name, the part after its last slash. */
+function basename(key: string): string {
+	return key.split("/").pop() ?? key;
+}
+
+/**
+ * Whether a consumer's file is the file a write made.
+ *
+ * The same path matches. Across calls, the same file name matches too, because
+ * one call writes `/full/path/pr-body.md` and a later one reads
+ * `$TMPDIR/pr-body.md`. A name that is only a variable (`$B`) matches only in
+ * the call that set it, because every call's `mktemp` makes a new file.
+ */
+function sameFile(write: FileWrite, consumer: FileConsumer): boolean {
+	const sameCall = write.ordinal === consumer.ordinal;
+	if (write.key === consumer.key) return sameCall || !/^\$[A-Za-z_]\w*$/.test(write.key);
+	const name = basename(write.key);
+	return !sameCall && name === basename(consumer.key) && name.includes(".") && !name.startsWith("$");
+}
+
+/** Whether a file key is only a shell variable, as a `mktemp` path is in the command that made it. */
+function isVariableKey(key: string): boolean {
+	return /^\$[A-Za-z_]\w*$/.test(key);
+}
+
+/** What sort of document a file is, from its path. */
+export function docRole(path: string): string {
+	const p = path.replace(/\\/g, "/");
+	if (/(^|\/)SKILL\.md$/i.test(p)) return "skill";
+	if (/(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/i.test(p) || /\/\.(claude|pi|cursor)\/(rules|agents|commands)\//.test(p)) return "agent_instructions";
+	if (/\/memory\/[^/]+\.md$/i.test(p)) return "memory";
+	if (/\/\.claude\/plans\//.test(p)) return "plan";
+	if (/(^|\/)README[^/]*$/i.test(p)) return "readme";
+	if (/(^|\/)CHANGELOG[^/]*$/i.test(p)) return "changelog";
+	if (/\.html?$/i.test(p)) return "page";
+	if (/(^|\/)(docs?|adr|adrs|decisions|design)\//i.test(p)) return "docs";
+	if (/notes?/i.test(basename(p))) return "notes";
+	if (/^\$(?!HOME\b)[A-Za-z_]\w*(\/|$)/.test(p)) return "scratch";
+	if (/^(\/tmp|\/private\/tmp|\/var\/folders|\$TMPDIR|\$\w+$|.*\/agent-tmp\/|.*\/scratchpad\/)/.test(p)) return "scratch";
+	return "other";
+}
+
+/** The file path a write or edit tool names, from either harness's argument name. */
+function pathArg(args: Record<string, unknown>): string | null {
+	for (const key of ["file_path", "path", "notebook_path", "filePath"]) {
+		const v = args[key];
+		if (typeof v === "string" && v.trim()) return v;
+	}
+	return null;
+}
+
+/** The replacement texts an edit tool carries, with what each replaced. */
+function editPairs(args: Record<string, unknown>): Array<{ field: string; text: string; replaces: string | null }> {
+	const pairs: Array<{ field: string; text: string; replaces: string | null }> = [];
+	const one = (n: unknown, o: unknown, field: string): void => {
+		if (typeof n === "string") pairs.push({ field, text: n, replaces: typeof o === "string" ? o : null });
+	};
+	one(args["new_string"], args["old_string"], "new_string");
+	one(args["newText"], args["oldText"], "newText");
+	one(args["new_source"], null, "new_source");
+	const edits = args["edits"];
+	if (Array.isArray(edits)) {
+		edits.forEach((e, i) => {
+			if (e === null || typeof e !== "object") return;
+			const r = e as Record<string, unknown>;
+			one(r["new_string"] ?? r["newText"] ?? r["new"], r["old_string"] ?? r["oldText"] ?? r["old"], `edits[${i}]`);
+		});
+	}
+	return pairs;
+}
+
+const WRITE_TOOLS = new Set(["write", "create_file", "write_file"]);
+const EDIT_TOOLS = new Set(["edit", "multiedit", "str_replace", "str_replace_based_edit_tool", "edit_file", "notebookedit"]);
+
+/**
+ * Every text the session's model wrote for a reader, in the order it wrote them.
+ *
+ * The result is computed once per message array and config, because `plan()`
+ * and `analyze()` both read it; the framework hands every caller in one run the
+ * same array.
+ */
+export function findWritingTexts(
+	sessionId: string,
+	messages: readonly MessageRow[],
+	config: WritingTurnsConfig = DEFAULT_WRITING_TURNS_CONFIG,
+): WritingText[] {
+	const configJson = JSON.stringify(config);
+	const cached = detected.get(messages);
+	if (cached?.configJson === configJson && cached.sessionId === sessionId) return cached.found;
+	const found = findWritingTextsUncached(sessionId, messages, config);
+	detected.set(messages, { sessionId, configJson, found });
+	return found;
+}
+
+const detected = new WeakMap<readonly MessageRow[], { sessionId: string; configJson: string; found: WritingText[] }>();
+
+function findWritingTextsUncached(sessionId: string, messages: readonly MessageRow[], config: WritingTurnsConfig): WritingText[] {
+	const rows = new Map<string, { row: MessageRow; index: number }>();
+	messages.forEach((m, index) => {
+		if (!rows.has(m.id)) rows.set(m.id, { row: m, index });
+	});
+	const shellNames = new Set(config.shellToolNames.map((n) => n.toLowerCase()));
+	const stream = buildToolStream([...messages]);
+
+	const drafts: Draft[] = [];
+	const writes: FileWrite[] = [];
+	const consumers: FileConsumer[] = [];
+
+	const fromToolText = (inv: ToolInvocation, t: { kind: WritingKind; audience: Audience; field: string; format: TextFormat; value: string }, via: Draft["via"]): void => {
+		drafts.push({ inv, kind: t.kind, audience: t.audience, via, field: t.field, path: null, format: t.format, raw: t.value, replaces: null, consumer: null });
+	};
+
+	stream.invocations.forEach((inv, ordinal) => {
+		const { tool, server } = toolNameParts(inv.name);
+		const command = shellNames.has(inv.name.toLowerCase()) && typeof inv.args["command"] === "string" ? (inv.args["command"] as string) : null;
+		if (command !== null) {
+			const reading = readShellCommand(command);
+			for (const t of reading.texts) fromToolText(inv, { ...t, value: t.text }, t.via);
+			for (const w of reading.writes) {
+				writes.push({ ordinal, order: w.order, inv, key: w.key, path: w.key, text: w.text, replaces: w.replaces, via: w.via, field: w.via === "heredoc" ? "heredoc" : "script" });
+			}
+			for (const c of reading.consumers) consumers.push({ ordinal, order: c.order, inv, key: c.key, reader: c.reader });
+			return;
+		}
+		const path = pathArg(inv.args);
+		if (path !== null && WRITE_TOOLS.has(tool) && typeof inv.args["content"] === "string") {
+			writes.push({ ordinal, order: 0, inv, key: path, path, text: inv.args["content"] as string, replaces: null, via: "file_write", field: "content" });
+			return;
+		}
+		if (path !== null && EDIT_TOOLS.has(tool)) {
+			if (tool === "notebookedit" && inv.args["cell_type"] !== "markdown") return;
+			for (const p of editPairs(inv.args)) {
+				writes.push({ ordinal, order: 0, inv, key: path, path, text: p.text, replaces: p.replaces, via: "file_edit", field: p.field });
+			}
+			return;
+		}
+		for (const t of toolTexts(tool, server, inv.args)) fromToolText(inv, t, "tool_argument");
+	});
+
+	// A file's kind is the kind of the first later call that sends it to a reader.
+	const after = (w: FileWrite, c: FileConsumer): boolean => c.ordinal > w.ordinal || (c.ordinal === w.ordinal && c.order > w.order);
+	const links = new Map<FileWrite, FileConsumer>();
+	for (const w of writes) {
+		const consumer = consumers.find((c) => after(w, c) && sameFile(w, c));
+		if (consumer) links.set(w, consumer);
+	}
+	// A consumer that no write matches reads a file an earlier call wrote under a
+	// variable: `B=$(mktemp)` names a path the transcript never shows, and the
+	// next call names it by the path `mktemp` printed. The latest unsent draft
+	// before it is that file.
+	for (const c of consumers) {
+		if (writes.some((w) => after(w, c) && sameFile(w, c))) continue;
+		const draft = writes.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && isProseLike(w.text)).pop();
+		if (draft) links.set(draft, c);
+	}
+	for (const w of writes) {
+		const consumer = links.get(w);
+		if (consumer) {
+			if (consumer.reader.as === "text") {
+				const r = consumer.reader;
+				drafts.push({ inv: w.inv, kind: r.kind, audience: r.audience, via: w.via, field: r.field, path: w.path, format: r.format, raw: w.text, replaces: w.replaces, consumer: consumer.inv });
+			} else {
+				const payload = parseJsonObject(w.text);
+				if (!payload) continue;
+				for (const t of consumer.reader.read(payload)) {
+					drafts.push({ inv: w.inv, kind: t.kind, audience: t.audience, via: w.via, field: t.field, path: w.path, format: t.format, raw: t.value, replaces: null, consumer: consumer.inv });
+				}
+			}
+			continue;
+		}
+		const ext = extensionOf(w.path);
+		const proseFile = ext !== null && config.proseExtensions.includes(ext);
+		// A heredoc sent to a temporary file that nothing read is a draft the
+		// model wrote and did not send, when it reads as prose.
+		const unsentDraft = !proseFile && w.via === "heredoc" && (ext === null || isVariableKey(w.key)) && isProseLike(w.text);
+		if (!proseFile && !unsentDraft) continue;
+		const format = formatOfPath(w.path, config.htmlExtensions);
+		drafts.push({ inv: w.inv, kind: "document", audience: "person", via: w.via, field: w.field, path: w.path, format, raw: w.text, replaces: w.replaces, consumer: null });
+	}
+
+	// Records come out in the order the calls were made, and in each call's own order.
+	const ordinalOf = new Map(stream.invocations.map((inv, i) => [inv, i]));
+	drafts.sort((a, b) => (ordinalOf.get(a.inv) ?? 0) - (ordinalOf.get(b.inv) ?? 0));
+
+	const perCall = new Map<ToolInvocation, number>();
+	const out: WritingText[] = [];
+	for (const d of drafts) {
+		if (d.audience === "agent" && !config.includeAgentAudience) continue;
+		const format: TextFormat = d.format === "markdown" && looksLikeHtml(d.raw) ? "html" : d.format;
+		const prose = proseOf(d.raw, format);
+		if (prose.text === "") continue;
+		const n = perCall.get(d.inv) ?? 0;
+		perCall.set(d.inv, n + 1);
+		const truncated = prose.text.length > config.maxTextChars;
+		const text = truncated ? prose.text.slice(0, config.maxTextChars) : prose.text;
+		const at = rows.get(d.inv.messageId);
+		const outcome = d.inv.outcome === null ? "unanswered" : d.inv.outcome.isError ? "error" : "ok";
+		const replaces = d.replaces === null ? null : proseOf(d.replaces, format).text;
+		out.push({
+			text_id: shortHash(`writing-turns|${sessionId}|${d.inv.callId || `${d.inv.messageId}#${ordinalOf.get(d.inv) ?? 0}`}|${n}`),
+			session_id: sessionId,
+			message_id: d.inv.messageId,
+			message_index: at?.index ?? -1,
+			call_id: d.inv.callId,
+			tool: d.inv.name,
+			timestamp: at?.row.timestamp ?? null,
+			model: at?.row.model ?? null,
+			kind: d.kind,
+			audience: d.audience,
+			via: d.via,
+			field: d.field,
+			path: d.path,
+			doc_role: d.kind === "document" && d.path !== null ? docRole(d.path) : null,
+			format,
+			consumed_by_call_id: d.consumer ? d.consumer.callId || d.consumer.messageId : null,
+			outcome,
+			text,
+			replaces: replaces === "" ? null : replaces,
+			raw_chars: d.raw.length,
+			code_blocks_removed: prose.codeBlocksRemoved,
+			truncated,
+			text_hash: shortHash(text),
+		});
+	}
+	return out;
+}
