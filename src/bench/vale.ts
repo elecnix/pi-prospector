@@ -79,6 +79,11 @@ export class ValeCli implements ValeChecker {
 					reject(new Error(`vale returned no output (exit ${code}): ${stderr.slice(0, 200)}`));
 					return;
 				}
+				// --no-exit keeps a lint alert at exit 0, so any non-zero code means Vale itself failed and its output cannot be trusted.
+				if (code !== 0) {
+					reject(new Error(`vale failed (exit ${code}): ${stderr.slice(0, 200)}`));
+					return;
+				}
 				let parsed: unknown;
 				try {
 					parsed = JSON.parse(stdout);

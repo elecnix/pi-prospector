@@ -136,6 +136,24 @@ describe("BenchStore.callModel", () => {
 		assert.equal(provider.calls, 2);
 	});
 
+	it("takes the stop reason of the latest attempt when a retry succeeds", async () => {
+		const provider = new RecordedProvider([
+			{ status: "empty", finishReason: "length", text: "" },
+			{ text: "recovered", finishReason: "stop", usage: { prompt_tokens: 20, completion_tokens: 2 } },
+		]);
+		const store = new BenchStore(t.db, provider);
+		const promptSha = await store.registerPrompt("writer", "sys\n\nkeep every fact");
+		const first = await store.callModel(writerCall(promptSha, TEXT));
+		assert.equal(first.status, "empty");
+		const rowAfterFirst = (await t.db.prepare("SELECT status, stop_reason FROM bench_experiment WHERE experiment_id = ?").get(first.experimentId)) as { status: string; stop_reason: string | null };
+		assert.equal(rowAfterFirst.stop_reason, "length");
+		const second = await store.callModel(writerCall(promptSha, TEXT));
+		assert.equal(second.status, "ok");
+		const row = (await t.db.prepare("SELECT status, stop_reason FROM bench_experiment WHERE experiment_id = ?").get(first.experimentId)) as { status: string; stop_reason: string | null };
+		assert.equal(row.status, "ok");
+		assert.equal(row.stop_reason, "stop");
+	});
+
 	it("records a long shared prompt once in the wire store across texts of one model", async () => {
 		const shared = "Shared guidance sentence with enough words to cut into blocks. ".repeat(120);
 		const provider = new RecordedProvider([

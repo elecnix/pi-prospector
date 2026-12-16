@@ -134,9 +134,9 @@ export async function getExperiment(db: AsyncDatabase, id: string): Promise<Expe
 	return (await db.prepare("SELECT * FROM bench_experiment WHERE experiment_id = ?").get(id)) as ExperimentRow | undefined;
 }
 
-/** Record the latest outcome on the experiment row. A stored success stays ok across retries. */
+/** Record the latest outcome on the experiment row: a stored success stays ok, and the answer hash and stop reason take the latest attempt's values. */
 export async function setExperimentOutcome(db: AsyncDatabase, id: string, status: string, answerSha256: string | null, stopReason: string | null): Promise<void> {
-	await db.prepare("UPDATE bench_experiment SET status = CASE WHEN status = 'ok' THEN 'ok' ELSE ? END, answer_sha256 = COALESCE(answer_sha256, ?), stop_reason = COALESCE(stop_reason, ?) WHERE experiment_id = ?").run(status, answerSha256, stopReason, id);
+	await db.prepare("UPDATE bench_experiment SET status = CASE WHEN status = 'ok' THEN 'ok' ELSE ? END, answer_sha256 = COALESCE(?, answer_sha256), stop_reason = ? WHERE experiment_id = ?").run(status, answerSha256, stopReason, id);
 }
 
 export async function nextAttemptNo(db: AsyncDatabase, experimentId: string): Promise<number> {

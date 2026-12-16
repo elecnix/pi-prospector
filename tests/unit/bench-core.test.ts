@@ -288,9 +288,18 @@ describe("sample selection", () => {
 	});
 
 	it("fills a shortfall from the remaining eligible texts of the same half", async () => {
-		const scarce = rows.filter((r) => r.kind !== "pr_body" || Number(r.text_id.slice(1)) < 204);
+		// Only two pr_body rows survive, one passing and one failing, so each half misses one of its two pr_body quota slots and must fill it from the pool.
+		const scarce = rows.filter((r) => r.kind !== "pr_body" || Number(r.text_id.slice(1)) < 202);
 		const s = await selectSample(scarce, { seed: "s", status });
 		assert.equal(s.chosen.length, 16);
+		assert.equal(s.chosen.filter((c) => c.row.kind === "pr_body").length, 2, "both surviving pr_body rows are used");
+		for (const half of ["pass", "fail"] as const) {
+			const kinds = s.chosen.filter((c) => c.half === half).map((c) => c.row.kind);
+			assert.equal(kinds.length, 8);
+			assert.equal(kinds.filter((k) => k === "pr_body").length, 1);
+			const buckets = [kinds.filter((k) => k === "card").length, kinds.filter((k) => k === "document").length, kinds.filter((k) => k === "commit_message" || k === "slack_message").length];
+			assert.ok(buckets.some((n) => n > 2), "the shortfall must come from a kind already at quota");
+		}
 	});
 });
 

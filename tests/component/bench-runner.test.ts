@@ -78,9 +78,58 @@ describe("CommandVariantRunner", () => {
 		const { matchesExtern } = await import("../../src/bench/command-runner.js");
 		assert.equal(matchesExtern("Variant.model_call", "model_call"), true);
 		assert.equal(matchesExtern("model_call", "model_call"), true);
-		assert.equal(matchesExtern("model.call", "model_call"), true);
+		assert.equal(matchesExtern("model.call", "model_call"), false, "a different operation name stays unknown");
+		assert.equal(matchesExtern("Variant.model_call_extra", "model_call"), false);
 		assert.equal(matchesExtern("Bench.vale_check", "vale_check"), true);
 		assert.equal(matchesExtern("Bench.other", "model_call"), false);
+	});
+
+	it("kills a variant tool that hangs past its timeout together with the child it spawned", async () => {
+		const pidfile = path.join(tmp, "child.pid");
+		const hang = path.join(tmp, "hang-tool.mjs");
+		fs.writeFileSync(
+			hang,
+			`import { spawn } from "node:child_process";\n` +
+				`import * as fs from "node:fs";\n` +
+				`const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "inherit"] });\n` +
+				`fs.writeFileSync(process.argv[process.argv.length - 1], String(child.pid));\n` +
+				`setInterval(() => {}, 1000);\n`,
+		);
+		const bin = path.join(tmp, "hang-tool");
+		fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${hang}" "$@" "${pidfile}"\n`);
+		fs.chmodSync(bin, 0o755);
+		// The hang tool ignores its arguments, so the pidfile path is passed as an extra last argument.
+		const runner = new CommandVariantRunner({ bin, bindFlag: "-bind", moduleOp: "Variant.run", variantDir: tmp, timeoutMs: 300 });
+		const ctx: VariantContext = {
+			variant: VARIANT,
+			text: "An invented text long enough for the test.",
+			textSha256: "sha",
+			checkVale: async () => ({ passed: true, errors: 0, warnings: 0, suggestions: 0, totalAlerts: 0, byRule: {} }),
+			callModel: async () => ({ text: "x", status: "ok", error: null }),
+		};
+		const started = Date.now();
+		await assert.rejects(() => runner.run(ctx), /variant tool timed out after 300 ms/);
+		assert.ok(Date.now() - started < 5000, "the timeout settles the run without waiting for the hung child");
+		// The spawned child held the bench's stderr pipe open; the process-group kill must have ended it.
+		const pid = Number(fs.readFileSync(pidfile, "utf8"));
+		let alive = true;
+		for (let i = 0; i < 40 && alive; i++) {
+			await new Promise((r) => setTimeout(r, 25));
+			try {
+				process.kill(pid, 0);
+			} catch {
+				alive = false;
+			}
+		}
+		assert.equal(alive, false, "the child the tool spawned must be killed too");
+	});
+
+	it("rejects a vale run that exits non-zero even when its stdout parses as JSON", async () => {
+		const bin = path.join(tmp, "bad-vale");
+		fs.writeFileSync(bin, `#!/bin/sh\ncat > /dev/null\necho '{}'\nexit 2\n`);
+		fs.chmodSync(bin, 0o755);
+		const cli = new ValeCli({ configPath: path.join(tmp, "unused.vale.ini"), bin });
+		await assert.rejects(() => cli.check("An invented sentence for the test."), /vale failed \(exit 2\)/);
 	});
 
 	it("turns a vale process that exits before reading its input into a rejection, not an uncaught EPIPE", async () => {

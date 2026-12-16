@@ -80,7 +80,10 @@ function splitAtBytes(user: string, bytes: number | undefined): [string, string]
 	if (bytes === undefined || bytes <= 0) return ["", user];
 	const buf = Buffer.from(user, "utf8");
 	if (bytes >= buf.length) return [user, ""];
-	return [buf.subarray(0, bytes).toString("utf8"), buf.subarray(bytes).toString("utf8")];
+	// Never cut inside a multi-byte character: a UTF-8 continuation byte at the split point moves the cut back to the start of that character.
+	let cut = bytes;
+	while (cut > 0 && (buf[cut]! & 0xc0) === 0x80) cut--;
+	return [buf.subarray(0, cut).toString("utf8"), buf.subarray(cut).toString("utf8")];
 }
 
 /** The OpenAI-compatible chat completions body for the Ollama Cloud and OpenRouter routes. */
@@ -240,7 +243,12 @@ export class LiveProvider implements ModelProvider {
 		} catch (err) {
 			return errorResponse(body, null, `${req.settings.provider} request failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
 		}
-		const raw = await response.text();
+		let raw: string;
+		try {
+			raw = await response.text();
+		} catch (err) {
+			return errorResponse(body, response.status, `${req.settings.provider} response body failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+		}
 		if (!response.ok) {
 			const message = errorMessageOf(readJson(raw));
 			return errorResponse(body, response.status, `${req.settings.provider} answered HTTP ${response.status}${message ? `: ${message}` : ""}`, raw);

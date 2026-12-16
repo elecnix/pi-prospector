@@ -66,7 +66,11 @@ export function pairId(input: { originalSha: string; rewriteSha: string; judgePr
 	return sha256Hex(canonicalJson(input));
 }
 
-/** A deterministic coin from the seed, pair, judge and reading: both presentation orders must come up. */
+/**
+ * The deterministic first presentation order for one judge, pair and reading.
+ * The matrix calls it once per judge and pair at reading 0, then judges the
+ * same pair in the opposite order `1 - order`, so both orders always come up.
+ */
 export function orderForVote(seed: string, pair: string, judge: string, reading: number): 0 | 1 {
 	const digest = sha256Hex(canonicalJson({ seed, pair, judge, reading }));
 	return parseInt(digest.slice(0, 2), 16) % 2 === 0 ? 0 : 1;

@@ -8,13 +8,13 @@ import { buildRunnerArgs, parseExternResult, type RunnerRunConfig, type VariantC
 
 /**
  * An extern name comes qualified from the tool (`Module.name`). The bench matches
- * the final segment, so `Bench.model_call` and `model_call` both reach the model
- * seam and `Bench.vale_check` reaches the Vale checker.
+ * the whole name or a dotted suffix, so `Bench.model_call` and `model_call` both
+ * reach the model seam and `Bench.vale_check` reaches the Vale checker, while a
+ * different operation such as `model.call` stays an unknown extern.
  */
 export function matchesExtern(name: unknown, wanted: string): boolean {
 	if (typeof name !== "string") return false;
-	const tail = name.split(".").pop() ?? "";
-	return tail === wanted || name === wanted.replace("_", ".");
+	return name === wanted || name.endsWith(`.${wanted}`);
 }
 
 /**
@@ -66,7 +66,12 @@ export class CommandVariantRunner implements VariantRunner {
 			argPath,
 			files: [...(this.options.preludeFiles ?? []).map((f) => path.resolve(this.options.variantDir, f)), path.resolve(this.options.variantDir, ctx.variant.file)],
 		};
-		const server = net.createServer((socket) => this.serve(socket, ctx));
+		const sockets = new Set<net.Socket>();
+		const server = net.createServer((socket) => {
+			sockets.add(socket);
+			socket.on("close", () => sockets.delete(socket));
+			this.serve(socket, ctx);
+		});
 		try {
 			await new Promise<void>((resolve, reject) => {
 				server.once("error", reject);
@@ -76,6 +81,8 @@ export class CommandVariantRunner implements VariantRunner {
 			return parseRunnerOutput(stdout);
 		} finally {
 			server.close();
+			// An orphan host that survived the run must not hold a socket open and keep the bench process alive.
+			for (const socket of sockets) socket.destroy();
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	}
@@ -120,21 +127,40 @@ export class CommandVariantRunner implements VariantRunner {
 
 	private spawnTool(cfg: RunnerRunConfig, socketPath: string): Promise<string> {
 		const args = buildRunnerArgs(cfg);
+		const timeoutMs = this.options.timeoutMs ?? 120_000;
 		return new Promise((resolve, reject) => {
-			const child = spawn(cfg.bin, args, { env: { ...process.env, PROSPECT_BENCH_SOCKET: socketPath }, stdio: ["ignore", "pipe", "pipe"] });
+			// detached puts the tool in its own process group, so a timeout can kill the tool and the host process it spawned together.
+			const child = spawn(cfg.bin, args, { env: { ...process.env, PROSPECT_BENCH_SOCKET: socketPath }, stdio: ["ignore", "pipe", "pipe"], detached: true });
 			let stdout = "";
 			let stderr = "";
-			const timer = setTimeout(() => child.kill("SIGKILL"), this.options.timeoutMs ?? 120_000);
+			let settled = false;
+			const finish = (err: Error | null, out?: string): void => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (err) reject(err);
+				else resolve(out ?? "");
+			};
+			const timer = setTimeout(() => {
+				// The host process can hold the tool's stdio pipes open and wait on the bench socket, so the timeout settles the run here instead of waiting for "close".
+				try {
+					if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+				} catch {
+					/* the group has already ended */
+				}
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					/* the tool has already ended */
+				}
+				finish(new Error(`variant tool timed out after ${timeoutMs} ms`));
+			}, timeoutMs);
 			child.stdout.setEncoding("utf8").on("data", (c: string) => (stdout += c));
 			child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c));
-			child.on("error", (err) => {
-				clearTimeout(timer);
-				reject(new Error(`variant tool could not start (${cfg.bin}): ${err.message}`));
-			});
-			child.on("close", (code) => {
-				clearTimeout(timer);
-				if (code !== 0) reject(new Error(`variant tool exited ${code}: ${stderr.slice(-400)}`));
-				else resolve(stdout);
+			child.on("error", (err) => finish(new Error(`variant tool could not start (${cfg.bin}): ${err.message}`)));
+			child.on("close", (code, signal) => {
+				if (code !== 0) finish(new Error(`variant tool exited ${code ?? signal}: ${stderr.slice(-400)}`));
+				else finish(null, stdout);
 			});
 		});
 	}

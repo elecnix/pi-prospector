@@ -105,6 +105,18 @@ describe("LiveProvider on the Ollama Cloud route", () => {
 		assert.equal(ok.rawBody, '{"error":{"message":"Unauthorized"}}', "the response body is stored as it came");
 	});
 
+	it("returns an error response when the response body fails after the headers arrive", async () => {
+		const provider = new LiveProvider({
+			env: env(),
+			fetch: async () => new Response(new ReadableStream({ start(c) { c.error(new Error("socket reset")); } }), { status: 200 }),
+		});
+		const r = await provider.complete(req({}));
+		assert.equal(r.status, "error");
+		assert.match(r.error ?? "", /response body failed: socket reset/);
+		assert.equal(r.text, "");
+		assert.equal(r.httpStatus, 200);
+	});
+
 	it("treats a non-2xx status as an error, and an unparsable or empty answer as no rewrite", async () => {
 		const p1 = new LiveProvider({ env: env(), fetch: fakeFetch(429, "rate limited, try later", [], "<html>busy</html>") });
 		const limited = await p1.complete(req({}));
@@ -156,6 +168,12 @@ describe("cache breakpoints on the request body", () => {
 		assert.deepEqual((off["messages"] as Array<{ content: unknown }>)[1]!.content, USER);
 		const withoutPrefix = chatCompletionsBody(req({ provider: "openrouter", cacheBreakpoint: true }, { userPrefixBytes: 0 }));
 		assert.deepEqual((withoutPrefix["messages"] as Array<{ content: unknown }>)[1]!.content, [{ type: "text", text: USER }]);
+	});
+
+	it("never cuts a multi-byte character at a byte offset inside it", () => {
+		const body = chatCompletionsBody(req({ provider: "openrouter", cacheBreakpoint: true }, { user: "é is a letter.", userPrefixBytes: 1 }));
+		const messages = body["messages"] as Array<{ role: string; content: unknown }>;
+		assert.deepEqual(messages[1]!.content, [{ type: "text", text: "é is a letter." }]);
 	});
 
 	it("keeps the cached blocks first, so two texts share every byte before the text itself", () => {
