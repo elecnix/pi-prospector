@@ -40,6 +40,7 @@ function texts(...rows: MessageRow[][]): WritingText[] {
 }
 
 const PROSE = "The retry loop now stops after three attempts. Each attempt waits twice as long as the one before it.";
+const PROSE2 = "The guide explains the retry loop in detail. It lists each setting the loop reads when it starts.";
 
 /** Each text a shell command sends, as its kind and one other field. */
 function sent(command: string, field: "text" | "via" | "field" = "text"): string[][] {
@@ -77,6 +78,13 @@ describe("shellStatements", () => {
 		const statements = shellStatements(`B=$(mktemp) && cat "$B" | tee x.md; echo "a && b"`);
 		assert.deepEqual(statements.map((s) => s.map((w) => w.text)), [["B=$(mktemp)"], ["cat", "$B", "|", "tee", "x.md"], ["echo", "a && b"]]);
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
+	});
+
+	it("reads quoted or escaped digits before > as a word, and bare digits as a descriptor", () => {
+		for (const command of [`echo "2">out`, "echo \\2>out"]) {
+			assert.deepEqual(shellStatements(command)[0]!.map((w) => [w.text, w.redirect]), [["echo", null], ["2", null], [">", ">"], ["out", null]], command);
+		}
+		assert.deepEqual(shellStatements("echo hi 2>err")[0]!.map((w) => [w.text, w.redirect]), [["echo", null], ["hi", null], ["2>", "2>"], ["err", null]]);
 	});
 
 	it("keeps a double-quoted backtick substitution whole, its own quotes included", () => {
@@ -353,6 +361,10 @@ describe("isProseLike and looksLikeCode", () => {
 		assert.equal(isProseLike("<pre>The retry loop now stops after three attempts in a row.\nEach attempt waits twice as long as the one before.</pre>"), false);
 	});
 
+	it("counts a sentence of 25 characters, and one that quotes a sentence inside it", () => {
+		assert.equal(isProseLike('Fix the retry loop twice. The tool prints "done." and exits.'), true);
+	});
+
 	it("counts a sentence that a hard wrap splits across lines", () => {
 		assert.equal(isProseLike("The retry loop now stops after\nthree attempts in a row. Each attempt\nwaits twice as long as the one\nbefore it, up to a minute."), true);
 	});
@@ -390,6 +402,26 @@ describe("findWritingTexts", () => {
 			exchange("str_replace_based_edit_tool", { command: "create", path: "/repo/docs/guide.md", file_text: PROSE }),
 		);
 		assert.deepEqual(all.map((t) => [t.via, t.field, t.path, t.replaces]), [["file_edit", "new_str", "/repo/README.md", "Old passage."], ["file_edit", "new_str", "/repo/README.md", null], ["file_write", "file_text", "/repo/docs/guide.md", null]]);
+	});
+
+	it("links a send to the write of its exact path over a same-named file elsewhere", () => {
+		const all = texts(
+			exchange("write", { file_path: "/tmp/pr-body.md", content: PROSE }),
+			exchange("write", { file_path: "/repo/docs/pr-body.md", content: PROSE2 }),
+			bash(`gh pr create --title "fix: retries" --body-file /tmp/pr-body.md`),
+		);
+		assert.deepEqual(all.map((t) => [t.kind, t.path]), [["pr_body", "/tmp/pr-body.md"], ["document", "/repo/docs/pr-body.md"], ["pr_title", null]]);
+	});
+
+	it("links a later send of a printed mktemp path to the draft whose call printed it", () => {
+		const draft = (text: string, bind: boolean, printed: string): MessageRow[] =>
+			exchange("bash", { command: `${bind ? "F=$(mktemp) && " : ""}cat > "$F" <<'EOF'\n${text}\nEOF\necho "$F"` }, { result: printed });
+		const send = bash(`gh issue create --title "Retries never stop" --body-file /tmp/tmp.First1`);
+		const bodies = (...rows: MessageRow[][]): string[][] => texts(...rows).filter((t) => t.kind !== "issue_title").map((t) => [t.kind, t.text]);
+		// A second call that binds `F` again writes a new file, so the first draft is still the one sent.
+		assert.deepEqual(bodies(draft(PROSE, true, "/tmp/tmp.First1"), draft(PROSE2, true, "/tmp/tmp.Second2"), send), [["issue_body", PROSE], ["document", PROSE2]]);
+		// A second call that writes `$F` without binding it rewrites the same file.
+		assert.deepEqual(bodies(draft(PROSE, true, "/tmp/tmp.First1"), draft(PROSE2, false, ""), send), [["document", PROSE], ["issue_body", PROSE2]]);
 	});
 
 	it("links a file written by the write tool to a later call that names it by file name", () => {
@@ -575,6 +607,11 @@ describe("readPythonScript", () => {
 		const r = readPythonScript(`import json, sys\nprint(json.dumps({"title": "debug"}))\npayload = {"title": "Real"}\njson.dump(payload, open(sys.argv[1], "w"))`);
 		assert.deepEqual(r.payload, { title: "Real" });
 		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps({"title": "debug"}))\nopen(p, "w").write(json.dumps({"title": "Real"}))`).payload, { title: "Real" });
+	});
+
+	it("records a helper's edit once, at the call that passes its values", () => {
+		const r = readPythonScript(`old = "Old passage."\nnew = "New passage."\ns = open(p).read()\ndef rep(old, new):\n    global s\n    s = s.replace(old, new)\nrep(old, new)`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => [replaces, text]), [["Old passage.", "New passage."]]);
 	});
 
 	it("reads each replacement of a chain", () => {

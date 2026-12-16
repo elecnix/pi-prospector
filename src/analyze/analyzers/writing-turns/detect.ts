@@ -95,6 +95,8 @@ type FileWrite = {
 	field: string;
 	/** Whether the write replaces the whole file, so an earlier write of it is no longer what a reader gets. */
 	overwrites: boolean;
+	/** Whether the file is a new `mktemp` file of this call, which no earlier write touched. */
+	fresh: boolean;
 };
 
 type FileConsumer = { ordinal: number; order: number; inv: ToolInvocation; key: string; reader: FileReader };
@@ -123,14 +125,16 @@ function basename(key: string): string {
  *
  * The same path matches. Across calls, the same file name matches too, because
  * one call writes `/full/path/pr-body.md` and a later one reads
- * `$TMPDIR/pr-body.md`. A name that is only a variable (`$B`) matches only in
+ * `$TMPDIR/pr-body.md`, unless both paths are absolute: two absolute paths that
+ * differ name two files. A name that is only a variable (`$B`) matches only in
  * the call that set it, because every call's `mktemp` makes a new file.
  */
 function sameFile(write: FileWrite, consumer: FileConsumer): boolean {
 	const sameCall = write.ordinal === consumer.ordinal;
 	if (write.key === consumer.key) return sameCall || !/^\$[A-Za-z_]\w*$/.test(write.key);
 	const name = basename(write.key);
-	return !sameCall && name === basename(consumer.key) && name.includes(".") && !name.startsWith("$");
+	const bothAbsolute = write.key.startsWith("/") && consumer.key.startsWith("/");
+	return !sameCall && !bothAbsolute && name === basename(consumer.key) && name.includes(".") && !name.startsWith("$");
 }
 
 /** Whether a file key is only a shell variable, as a `mktemp` path is in the command that made it. */
@@ -234,7 +238,7 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 			const reading = readShellCommand(command);
 			for (const t of reading.texts) fromToolText(inv, { ...t, value: t.text }, t.via);
 			for (const w of reading.writes) {
-				writes.push({ ordinal, order: w.order, inv, key: w.key, path: w.key, text: w.text, replaces: w.replaces, via: w.via, field: w.via === "heredoc" ? "heredoc" : "script", overwrites: w.overwrites });
+				writes.push({ ordinal, order: w.order, inv, key: w.key, path: w.key, text: w.text, replaces: w.replaces, via: w.via, field: w.via === "heredoc" ? "heredoc" : "script", overwrites: w.overwrites, fresh: w.fresh });
 			}
 			for (const c of reading.consumers) consumers.push({ ordinal, order: c.order, inv, key: c.key, reader: c.reader });
 			return;
@@ -248,13 +252,13 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 					? { field: "file_text", text: inv.args["file_text"] }
 					: null;
 		if (path !== null && whole !== null) {
-			writes.push({ ordinal, order: 0, inv, key: path, path, text: whole.text, replaces: null, via: "file_write", field: whole.field, overwrites: true });
+			writes.push({ ordinal, order: 0, inv, key: path, path, text: whole.text, replaces: null, via: "file_write", field: whole.field, overwrites: true, fresh: false });
 			return;
 		}
 		if (path !== null && EDIT_TOOLS.has(tool)) {
 			if (tool === "notebookedit" && inv.args["cell_type"] !== "markdown") return;
 			for (const p of editPairs(inv.args)) {
-				writes.push({ ordinal, order: 0, inv, key: path, path, text: p.text, replaces: p.replaces, via: "file_edit", field: p.field, overwrites: false });
+				writes.push({ ordinal, order: 0, inv, key: path, path, text: p.text, replaces: p.replaces, via: "file_edit", field: p.field, overwrites: false, fresh: false });
 			}
 			return;
 		}
@@ -268,9 +272,15 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	const feeds = (w: FileWrite, c: FileConsumer): boolean => after(w, c) && sameFile(w, c);
 	const replacedBefore = (w: FileWrite, c: FileConsumer, same: (w2: FileWrite) => boolean): boolean =>
 		writes.some((w2) => w2 !== w && w2.overwrites && after(w, w2) && after(w2, c) && same(w2));
+	// A send names its file by path, or across calls by file name alone. Only a
+	// write that names the file at least as exactly replaces an earlier one.
+	const match = (w: FileWrite, c: FileConsumer): number => (!feeds(w, c) ? 0 : w.key === c.key ? 2 : 1);
 	const links = new Map<FileWrite, FileConsumer>();
 	for (const w of writes) {
-		const consumer = consumers.find((c) => feeds(w, c) && !replacedBefore(w, c, (w2) => feeds(w2, c)));
+		const consumer = consumers.find((c) => {
+			const strength = match(w, c);
+			return strength > 0 && !replacedBefore(w, c, (w2) => match(w2, c) >= strength);
+		});
 		if (consumer) links.set(w, consumer);
 	}
 	// A consumer that no write matches reads a file an earlier call wrote under a
@@ -279,11 +289,17 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	// before it is that file.
 	// The draft must be what the consumer reads: a JSON payload for a tool call, prose otherwise.
 	const readsAs = (w: FileWrite, c: FileConsumer): boolean => (c.reader.as === "json" ? parseJsonObject(w.text) !== null : isProseLike(w.text));
+	// The call that made a temp file may print its path, and a send of that path reads that call's draft.
+	const printed = (w: FileWrite, key: string): boolean => {
+		const result = w.inv.outcome ? rows.get(w.inv.outcome.messageId)?.row.content_text : null;
+		return typeof result === "string" && result.includes(key);
+	};
 	for (const c of consumers) {
 		if (writes.some((w) => after(w, c) && sameFile(w, c))) continue;
-		const draft = writes
-			.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && readsAs(w, c) && !replacedBefore(w, c, (w2) => w2.key === w.key))
-			.pop();
+		// A later write to the same variable replaces a draft only when it did not bind the variable to a new file.
+		const drafts = writes.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && readsAs(w, c) && !replacedBefore(w, c, (w2) => w2.key === w.key && !w2.fresh));
+		const named = isVariableKey(c.key) ? [] : drafts.filter((w) => printed(w, c.key));
+		const draft = (named.length > 0 ? named : drafts).pop();
 		if (draft) links.set(draft, c);
 	}
 	// A full write that edits change before the send reaches the reader with

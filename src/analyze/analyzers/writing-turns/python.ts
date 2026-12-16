@@ -166,12 +166,17 @@ export function readPythonScript(src: string): PythonReading {
 	const payload = Object.keys(fields).length > 0 ? fields : null;
 
 	const replacements: Array<{ text: string; replaces: string; at: number }> = [];
+	// A helper's parameters stand for its arguments, never for the bindings
+	// outside it, so an edit made through them is read at the call instead.
+	const helpers = new Set<string>();
+	const defs: Array<{ start: number; end: number; params: string[] }> = [];
+	const shadowed = (ref: string, at: number): boolean => !/^__S\d+__$/.test(ref) && defs.some((d) => at >= d.start && at < d.end && d.params.includes(ref));
 	// Two patterns can match one call; the end of its arguments names the call.
 	const paired = new Set<number>();
 	const pair = (a: string, b: string, at: number, end: number): void => {
 		const old = literalAt(a, at);
 		const now = literalAt(b, at);
-		if (old === undefined || now === undefined || paired.has(end)) return;
+		if (old === undefined || now === undefined || paired.has(end) || shadowed(a, at) || shadowed(b, at)) return;
 		paired.add(end);
 		used.add(old);
 		used.add(now);
@@ -194,10 +199,14 @@ export function readPythonScript(src: string): PythonReading {
 			}
 		}
 	}
-	const helpers = new Set<string>();
-	for (const m of code.matchAll(/^([ \t]*)def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)) {
+	for (const m of code.matchAll(/^([ \t]*)def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/gm)) {
 		const rest = code.slice(m.index + m[0].length);
 		const end = rest.search(new RegExp(`\\n[ \\t]{0,${m[1]!.length}}(?=\\S)`));
+		const params = m[3]!
+			.split(",")
+			.map((p) => p.split(/[=:]/)[0]!.trim().replace(/^\*+/, ""))
+			.filter(Boolean);
+		defs.push({ start: m.index, end: m.index + m[0].length + (end < 0 ? rest.length : end), params });
 		if (/\.replace\s*\(/.test(end < 0 ? rest : rest.slice(0, end))) helpers.add(m[2]!);
 	}
 	// Each call of a chain, `.replace(a, b).replace(c, d)`, edits the same text.
@@ -207,7 +216,7 @@ export function readPythonScript(src: string): PythonReading {
 		call.lastIndex = m.index + m[0].length;
 		for (let c = call.exec(code); c !== null; c = call.exec(code)) pair(c[1]!, c[2]!, c.index, c.index + c[0].length);
 	}
-	for (const m of code.matchAll(new RegExp(`(?<![.\\w])([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
+	for (const m of code.matchAll(new RegExp(`(?<![.\\w])(?<!\\bdef\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
 		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index, m.index + m[0].length);
 	}
 	// A list of `(old, new)` pairs fed to such a `.replace`: a pair is a tuple

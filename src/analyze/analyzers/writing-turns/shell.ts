@@ -384,8 +384,10 @@ export function shellStatements(skeleton: string): ShellWord[][] {
 		}
 		const redirect = /^(?:&>>?|[0-9]*>>|[0-9]*>\||[0-9]*>&?|[0-9]*<(?!<))/.exec(s.slice(i));
 		// An unquoted `>` or `<` ends the word before it. Digits that open the
-		// operator name a descriptor only when they are the whole word so far.
-		const digitsOnly = started && /^[0-9]+$/.test(text);
+		// operator name a descriptor only when they are the whole word so far,
+		// written bare: a quote or a backslash makes them an argument.
+		const digitsAt = i - text.length;
+		const digitsOnly = started && /^[0-9]+$/.test(text) && s.slice(digitsAt, i) === text && (digitsAt === 0 || /[\s;&|()<>]/.test(s[digitsAt - 1]!));
 		if (redirect && !(started && !digitsOnly && /^[0-9]/.test(redirect[0]))) {
 			const op = (digitsOnly ? text : "") + redirect[0];
 			if (digitsOnly) {

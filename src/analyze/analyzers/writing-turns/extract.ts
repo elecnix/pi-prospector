@@ -193,7 +193,8 @@ export function isProseLike(text: string): boolean {
 	const prose = dropFences(marked ? htmlText(normalized).text : normalized).text;
 	if (looksLikeCode(prose)) return false;
 	// A sentence may run across a hard wrap, but not across a blank line, a list item or a heading.
-	const sentences = prose.match(/[A-Za-z](?:[^.!?\n]|\n(?![ \t]*(?:\n|$|[-*+>#|]|\d+[.)]\s))){24,}[.!?](?=\s|$)/g) ?? [];
+	// A stop that a lowercase word follows, as in `prints "done." and exits`, does not end the sentence.
+	const sentences = prose.match(/[A-Za-z](?:[^.!?\n]|[.!?]["'”’)\]]*(?=[ \t]+[a-z])|\n(?![ \t]*(?:\n|$|[-*+>#|]|\d+[.)]\s))){23,}[.!?]["'”’)\]]*(?=\s|$)/g) ?? [];
 	return sentences.length >= 2;
 }
 
