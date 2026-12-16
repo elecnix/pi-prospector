@@ -99,6 +99,32 @@ export type PythonReading = Static<typeof PythonReading>;
 const PAYLOAD_FIELDS = new Set(["title", "description", "body", "text", "comment", "message", "notes", "content", "recommendation", "summary"]);
 
 /** Read a Python script for the prose its literals carry. */
+/**
+ * The top-level arguments of a call whose `(` ends just before `from`, each
+ * trimmed, and the index just past its `)`. Strings are placeholders by now,
+ * so a comma or a bracket inside one does not count. Null when the call never
+ * closes.
+ */
+function callArguments(code: string, from: number): { list: string[]; end: number } | null {
+	const list: string[] = [];
+	let depth = 0;
+	let start = from;
+	for (let i = from; i < code.length; i++) {
+		const ch = code[i]!;
+		if (ch === "(" || ch === "[" || ch === "{") depth++;
+		else if (depth > 0 && (ch === ")" || ch === "]" || ch === "}")) depth--;
+		else if (ch === "," && depth === 0) {
+			list.push(code.slice(start, i).trim());
+			start = i + 1;
+		} else if (ch === ")") {
+			const last = code.slice(start, i).trim();
+			if (last !== "" || list.length > 0) list.push(last);
+			return { list, end: i + 1 };
+		}
+	}
+	return null;
+}
+
 export function readPythonScript(src: string): PythonReading {
 	const { code, literals } = pythonLiterals(src);
 	const lit = (n: string): PythonLiteral => literals[Number(n)]!;
@@ -168,7 +194,8 @@ export function readPythonScript(src: string): PythonReading {
 	const replacements: Array<{ text: string; replaces: string; at: number }> = [];
 	// A helper's parameters stand for its arguments, never for the bindings
 	// outside it, so an edit made through them is read at the call instead.
-	const helpers = new Set<string>();
+	// Each helper maps to its parameters and the two that its `.replace` takes.
+	const helpers = new Map<string, { params: string[]; old: string; now: string }>();
 	const defs: Array<{ start: number; end: number; params: string[] }> = [];
 	const shadowed = (ref: string, at: number): boolean => !/^__S\d+__$/.test(ref) && defs.some((d) => at >= d.start && at < d.end && d.params.includes(ref));
 	// Two patterns can match one call; the end of its arguments names the call.
@@ -207,7 +234,12 @@ export function readPythonScript(src: string): PythonReading {
 			.map((p) => p.split(/[=:]/)[0]!.trim().replace(/^\*+/, ""))
 			.filter(Boolean);
 		defs.push({ start: m.index, end: m.index + m[0].length + (end < 0 ? rest.length : end), params });
-		if (/\.replace\s*\(/.test(end < 0 ? rest : rest.slice(0, end))) helpers.add(m[2]!);
+		for (const r of (end < 0 ? rest : rest.slice(0, end)).matchAll(/\.replace\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*[,)]/g)) {
+			if (params.includes(r[1]!) && params.includes(r[2]!)) {
+				helpers.set(m[2]!, { params, old: r[1]!, now: r[2]! });
+				break;
+			}
+		}
 	}
 	// Each call of a chain, `.replace(a, b).replace(c, d)`, edits the same text.
 	const call = new RegExp(`\\s*\\.replace\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*(?:,[^()]*)?\\)`, "y");
@@ -216,8 +248,22 @@ export function readPythonScript(src: string): PythonReading {
 		call.lastIndex = m.index + m[0].length;
 		for (let c = call.exec(code); c !== null; c = call.exec(code)) pair(c[1]!, c[2]!, c.index, c.index + c[0].length);
 	}
-	for (const m of code.matchAll(new RegExp(`(?<![.\\w])(?<!\\bdef\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
-		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index, m.index + m[0].length);
+	// A call passes the helper's values by position or by keyword.
+	for (const m of code.matchAll(/(?<![.\w])(?<!\bdef\s+)([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+		const helper = helpers.get(m[1]!);
+		if (helper === undefined) continue;
+		const args = callArguments(code, m.index + m[0].length);
+		if (args === null) continue;
+		const bound = new Map<string, string>();
+		args.list.forEach((arg, n) => {
+			const kw = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*([\s\S]*)$/.exec(arg);
+			if (kw) bound.set(kw[1]!, kw[2]!.trim());
+			else if (helper.params[n] !== undefined) bound.set(helper.params[n]!, arg);
+		});
+		const old = bound.get(helper.old);
+		const now = bound.get(helper.now);
+		const ref = new RegExp(`^${REF}$`);
+		if (old !== undefined && now !== undefined && ref.test(old) && ref.test(now)) pair(old, now, m.index, args.end);
 	}
 	// A list of `(old, new)` pairs fed to such a `.replace`: a pair is a tuple
 	// that opens a list or follows another item, never the arguments of a call

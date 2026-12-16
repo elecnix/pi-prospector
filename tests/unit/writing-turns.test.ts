@@ -424,6 +424,14 @@ describe("findWritingTexts", () => {
 		assert.deepEqual(bodies(draft(PROSE, true, "/tmp/tmp.First1"), draft(PROSE2, false, ""), send), [["document", PROSE], ["issue_body", PROSE2]]);
 	});
 
+	it("reads the capitalized tool names Write and Edit", () => {
+		const all = texts(
+			exchange("Write", { file_path: "/repo/README.md", content: PROSE }),
+			exchange("Edit", { file_path: "/repo/README.md", old_string: "three attempts", new_string: "four attempts" }),
+		);
+		assert.deepEqual(all.map((t) => [t.kind, t.via, t.text]), [["document", "file_write", PROSE], ["document", "file_edit", "four attempts"]]);
+	});
+
 	it("links a file written by the write tool to a later call that names it by file name", () => {
 		const all = texts(
 			exchange("write", { file_path: "/var/tmp/agent/pr-body.md", content: `${PROSE}\n\n\`\`\`sh\nnpm test\n\`\`\`` }),
@@ -616,6 +624,13 @@ describe("readPythonScript", () => {
 		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["pr_body", "script_literal"], ["pr_title", "shell_flag"]]);
 	});
 
+	it("reads a helper's edit from the arguments its parameters name", () => {
+		const head = `body = open(p).read()\ndef rep(s, old, new):\n    return s.replace(old, new)\n`;
+		for (const call of [`body = rep(body, "Old passage.", "New passage.")`, `body = rep(body, new="New passage.", old="Old passage.")`]) {
+			assert.deepEqual(readPythonScript(head + call).replacements.map(({ text, replaces }) => [replaces, text]), [["Old passage.", "New passage."]], call);
+		}
+	});
+
 	it("records a helper's edit once, at the call that passes its values", () => {
 		const r = readPythonScript(`old = "Old passage."\nnew = "New passage."\ns = open(p).read()\ndef rep(old, new):\n    global s\n    s = s.replace(old, new)\nrep(old, new)`);
 		assert.deepEqual(r.replacements.map(({ text, replaces }) => [replaces, text]), [["Old passage.", "New passage."]]);
@@ -730,6 +745,17 @@ describe("corpus output", () => {
 			const ctx = { options: {}, ownNodes: Promise.resolve(nodes) } as unknown as AnalyzerOutputContext;
 			const [artifact] = await writingTurnsAnalyzer.outputs![0]!.render(ctx);
 			assert.deepEqual(artifact!.content.split("\n").filter(Boolean).map((l) => (JSON.parse(l) as WritingText).text), ["Ship it now?"]);
+		}
+	});
+
+	it("leaves a text with no timestamp out of every dated read, and keeps it in an undated one", async () => {
+		const [text] = texts(exchange("card_post", { title: "Ship it?" }));
+		const undated = { ...text!, timestamp: null };
+		const node: AnalysisNodeRow = { id: "n1", node_kind: "metric", content_json: JSON.stringify(undated), created_at: "2026-10-01T10:00:00.000Z" } as AnalysisNodeRow;
+		for (const [options, kept] of [[{}, 1], [{ since: "2026-01-01" }, 0], [{ until: "2026-12-31" }, 0]] as const) {
+			const ctx = { options, ownNodes: Promise.resolve([node]) } as unknown as AnalyzerOutputContext;
+			const [artifact] = await writingTurnsAnalyzer.outputs![0]!.render(ctx);
+			assert.equal(artifact!.content.split("\n").filter(Boolean).length, kept, JSON.stringify(options));
 		}
 	});
 

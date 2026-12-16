@@ -79,6 +79,8 @@ function corpusFilter(options: Record<string, string>): (t: WritingText) => bool
 	}
 	const kinds = options["kind"] ? new Set(options["kind"].split(",").map((k) => k.trim()).filter(Boolean)) : null;
 	return (t) => {
+		// A text with no timestamp has no day, so a dated read leaves it out.
+		if ((since !== undefined || until !== undefined) && t.timestamp === null) return false;
 		const at = t.timestamp ?? "";
 		if (since !== undefined && at < since) return false;
 		// `until` names the last day included.
@@ -94,7 +96,7 @@ const corpusOutput: AnalyzerOutput = {
 		id: "corpus",
 		label: "Writing corpus (JSON lines)",
 		description:
-			"One JSON line per text a model wrote for a reader, oldest first. Options: `since` and `until` (`YYYY-MM-DD`, by the text's timestamp, `until` included), `audience` (`person`, `agent` or `all`, default `all`), `kind` (a comma-separated list of kinds), `distinct` (default `true`: drops a text whose session already holds the same text earlier, such as a message an agent repeats; `false` keeps every repeat). The lines hold the texts themselves, so write them somewhere private.",
+			"One JSON line per text a model wrote for a reader, oldest first. Options: `since` and `until` (`YYYY-MM-DD`, by the text's timestamp, `until` included; either one leaves out a text with no timestamp), `audience` (`person`, `agent` or `all`, default `all`), `kind` (a comma-separated list of kinds), `distinct` (default `true`: drops a text whose session already holds the same text earlier, such as a message an agent repeats; `false` keeps every repeat). The lines hold the texts themselves, so write them somewhere private.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
 		const keep = corpusFilter(ctx.options);
