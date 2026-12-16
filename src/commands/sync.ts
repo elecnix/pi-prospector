@@ -103,14 +103,16 @@ function twinIndexes(config: ProspectorConfig): { paths: string[]; error?: strin
  * The tag of the loaded source that `name` names, a custom source included, so a source
  * can sync into a database of its own. The exact tag wins, then the one tag equal to it in
  * any letter case, so `--source Claude` still names `claude`. An unknown name throws, so a
- * typo fails loudly.
+ * typo fails loudly. The throw carries the load errors, because the name is usually unknown
+ * when its source failed to load, and the run reports nothing else.
  */
-function sourceTag(adapters: readonly SessionSourceAdapter[], name: string): string {
+function sourceTag(adapters: readonly SessionSourceAdapter[], name: string, loadErrors: readonly string[]): string {
 	const tags = [...new Set(adapters.map((a) => a.source))];
 	if (tags.includes(name)) return name;
 	const folded = tags.filter((t) => t.toLowerCase() === name.toLowerCase());
 	if (folded.length === 1) return folded[0]!;
-	throw new Error(`unknown source '${name}' (use ${tags.join(", ")})`);
+	const why = loadErrors.length > 0 ? `; ${loadErrors.length === 1 ? "a source" : `${loadErrors.length} sources`} failed to load: ${loadErrors.join("; ")}` : "";
+	throw new Error(`unknown source '${name}' (use ${tags.join(", ")})${why}`);
 }
 
 /** A config value that must be an array of strings: the strings, or `error` and none. */
@@ -138,7 +140,7 @@ export async function runProspectSync(db: AsyncDatabase, opts?: { project?: stri
 	// the UI sees what the other computer pushed without anyone remembering the script.
 	const hook = await runSyncHook(config);
 	const { adapters, errors } = await buildSourceAdapters(config);
-	const source = opts?.source === undefined ? undefined : sourceTag(adapters, opts.source);
+	const source = opts?.source === undefined ? undefined : sourceTag(adapters, opts.source, errors);
 	// A source that reads local evidence (dedup against this very index)
 	// declares a writable `db` field and gets the sync's own handle. The field
 	// is optional: sources without it never see the database.

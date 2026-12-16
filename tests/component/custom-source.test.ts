@@ -377,6 +377,15 @@ describe("runProspectSync with a source named", () => {
 		});
 	});
 
+	it("names the load error when the source asked for failed to load", async () => {
+		const dir = path.join(root, "failing", "echo");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "index.mjs"), "throw new Error('invented import failure');\n");
+		await withConfig({ sources: ["echo"], sourcePaths: [path.dirname(dir)] }, async (db) => {
+			await assert.rejects(() => runProspectSync(db, { source: "echo" }), /unknown source 'echo'.*invented import failure/s);
+		});
+	});
+
 	it("refuses a name that no loaded source has, so a typo fails loudly", async () => {
 		await withConfig({}, async (db) => {
 			await assert.rejects(() => runProspectSync(db, { source: "ecno" }), /unknown source 'ecno'/);
