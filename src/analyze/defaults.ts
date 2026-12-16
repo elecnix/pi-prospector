@@ -47,6 +47,7 @@ import { prOpenedAnalyzer } from "./analyzers/pr-opened/index.js";
 import { repoIdentityAnalyzer } from "./analyzers/repo-identity/index.js";
 import { skillUseAnalyzer } from "./analyzers/skill-use/index.js";
 import { gitCommandsAnalyzer } from "./analyzers/git-commands/index.js";
+import { writingTurnsAnalyzer } from "./analyzers/writing-turns/index.js";
 import { toolBatchingAnalyzer } from "./analyzers/tool-batching/index.js";
 import { activityWindowsAnalyzer } from "./analyzers/activity-windows/index.js";
 import { delegationOutcomesAnalyzer } from "./analyzers/delegation-outcomes/index.js";
@@ -97,6 +98,7 @@ export const DEFAULT_ANALYZER_IDS = [
 	"repo-identity",
 	"skill-use",
 	"git-commands",
+	"writing-turns",
 	"activity-windows",
 	"delegation-outcomes",
 	"files-in-play",
@@ -258,6 +260,9 @@ export const BUILTIN_ANALYZERS: Analyzer[] = [
 	// The commits, pushes, and pull request merges each session ran. Deterministic,
 	// standalone, one metric node per session; it proposes nothing.
 	gitCommandsAnalyzer,
+	// Each text a model wrote for a reader through a tool, with the text itself.
+	// Deterministic, standalone, one metric node per text; it proposes nothing.
+	writingTurnsAnalyzer,
 	// How much work each step asked for at once: tool calls per step and statements
 	// per shell call. Deterministic, standalone, one metric node per session.
 	toolBatchingAnalyzer,

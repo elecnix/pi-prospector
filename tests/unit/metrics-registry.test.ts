@@ -29,6 +29,7 @@ import { PhaseName } from "../../src/analyze/analyzers/phase-trajectory/config.j
 import { PhaseSignalKind } from "../../src/analyze/analyzers/phase-trajectory/classify.js";
 import { GROUNDED_CLAIMS_PROPERTIES } from "../../src/analyze/analyzers/grounded-claims/index.js";
 import { PULL_REQUEST_PROPERTIES } from "../../src/analyze/analyzers/pr-opened/index.js";
+import { WritingKind } from "../../src/analyze/analyzers/writing-turns/tools.js";
 import { SKILL_USE_ENTRY } from "../../src/analyze/analyzers/skill-use/index.js";
 import { ClusterFindingSchema } from "../../src/analyze/analyzers/similarity-cluster/index.js";
 import { PromptKindOrUnknown } from "../../src/analyze/analyzers/prompt-form/detect.js";
@@ -128,6 +129,7 @@ describe("metric definitions", () => {
 		assert.deepEqual(values("grounded-claims.ungrounded-claim").sort(), kinds.filter((k) => k !== "request").sort());
 		assert.deepEqual(values("grounded-claims.unacted-request"), kinds.filter((k) => k === "request"));
 		assert.deepEqual(values("pr-opened.pull-request-opened").sort(), literals(PULL_REQUEST_PROPERTIES.properties.via).sort());
+		assert.deepEqual(values("writing-turns.text").sort(), literals(WritingKind).sort());
 		assert.deepEqual(values("skill-use.skill-calls").sort(), literals(SKILL_USE_ENTRY.properties.via).sort());
 		assert.deepEqual(values("similarity-cluster.cluster").sort(), literals(ClusterFindingSchema.properties.detector).sort());
 	});
