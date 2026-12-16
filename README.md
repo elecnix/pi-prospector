@@ -544,6 +544,22 @@ prospect wire verify --since 2026-01-01   # rebuild every body and check it agai
 
 To keep recorded bodies out of the main index, run that source against a database of its own with `PROSPECTOR_DB_PATH`, or with `dbPath` in the config file that `PROSPECTOR_CONFIG` points to. You can then sync and analyse its sessions independently.
 
+### Sessions that two sources recorded (twins)
+
+A gateway that logs requests and a harness that keeps a transcript both record each conversation, so it lands twice. To keep one copy, the gateway's source sets `secondary: true` on its adapter. Sync checks each session it reads against the primary sessions, using the tool-call ids and provider message ids that both records contain. Only ids of 16 or more characters count, because a provider may hand out a short id such as `call_1` to every session.
+
+Sync stores a session with a twin as a link to it in `session_twins`, beside its wire records. The link records the cursor at which sync reads its file.
+
+When the copy arrives first, sync stores it in full and drops it on the first sync after its twin arrives. A copy that analysis output refers to stays, because sync never removes analysis output. That copy goes on the first sync that runs after the output no longer exists. The sync summary counts each case.
+
+The primary sessions can sit in another database. Name that database in `twinIndexes`, and sync opens it read-only:
+
+```json
+{ "dbPath": "~/.pi/agent/gateway.db", "sources": ["gateway"], "twinIndexes": ["~/.pi/agent/prospector.db"] }
+```
+
+A twin index needs the twin key table, which every database this version opens has. Sync reports an index without that table, and until the index has it, stores in full the sessions it would have matched.
+
 ### `/prospect-analyze [--revise <reasons>] [--revise-where key=value] [--source pi|claude|codex|opencode|cline] [--limit N] [--session ID] [--analyzer ID] [--model provider/model]`
 
 Build the analysis graph over synced sessions and materialise proposals. By default it does the cheapest useful thing: it **fills only missing work**. Nodes that are already current are skipped; nodes that are out of date are left alone unless you ask for them with `--revise`.

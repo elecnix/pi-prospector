@@ -4,7 +4,7 @@ import { openAsyncDatabase } from "../db/async-db.js";
 import type { AsyncDatabase } from "../db/async-db.js";
 import { migrate } from "../db/schema.js";
 import { runSync, type FileEvent } from "../sync/index.js";
-import type { SyncResult } from "../types.js";
+import type { SourceSyncSummary, SyncResult } from "../types.js";
 import { sortSourceAdapters } from "../sync/adapter.js";
 import type { SessionSourceAdapter } from "../sync/adapter.js";
 import { parseHarnessSource } from "../harness.js";
@@ -99,6 +99,27 @@ function sourceNames(config: ProspectorConfig): { names: string[]; error?: strin
 	return { names: raw as string[] };
 }
 
+/** The twin indexes config `twinIndexes` names, or the reason it names none; checked like `sources`. */
+function twinIndexes(config: ProspectorConfig): { paths: string[]; error?: string } {
+	const raw: unknown = config.twinIndexes;
+	if (raw === undefined) return { paths: [] };
+	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) {
+		return { paths: [], error: "config 'twinIndexes' must be an array of database paths" };
+	}
+	return { paths: raw as string[] };
+}
+
+/** The wire and twin counts of a source's summary, for the sources that have any. */
+function wireAndTwins(sum: SourceSyncSummary): string {
+	const parts = [
+		sum.wireAdded > 0 && `${sum.wireAdded} wire records added${sum.wireStoredWhole > 0 ? ` (${sum.wireStoredWhole} stored whole)` : ""}`,
+		sum.twinsLinked > 0 && `${sum.twinsLinked} sessions linked to their twin`,
+		sum.twinCopiesDropped > 0 && `${sum.twinCopiesDropped} copies dropped for their twin`,
+		sum.twinCopiesKept > 0 && `${sum.twinCopiesKept} copies with a twin kept for their analysis`,
+	].filter(Boolean);
+	return parts.length > 0 ? `, ${parts.join(", ")}` : "";
+}
+
 /** Sync the built-in adapters plus any custom sources config `sources` names, surfacing load errors in the result. */
 export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: HarnessSource; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
 	const config = loadConfig();
@@ -112,7 +133,9 @@ export async function runProspectSync(db: AsyncDatabase, opts?: { project?: stri
 	for (const a of adapters) {
 		if ("db" in a) (a as { db: unknown }).db = db;
 	}
-	const result = await runSync(db, adapters, opts);
+	const twins = twinIndexes(config);
+	if (twins.error) errors.push(twins.error);
+	const result = await runSync(db, adapters, { ...opts, twinIndexes: twins.paths });
 	// A source that failed to load is a sync error like any other, but it
 	// produces no session rows, so surface it even when every adapter ran.
 	result.errors.push(...errors);
@@ -162,7 +185,7 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 		for (const [source, sum] of Object.entries(result.bySource).sort(([a], [b]) => a.localeCompare(b))) {
 			const errors = Object.entries(sum.errors).map(([cls, n]) => `${cls} ${n}`).join(", ");
 			lines.push(
-				`  ${source}: ${sum.visited} files visited, ${sum.sessionsAdded} sessions added, ${sum.messagesAdded} messages added, ${sum.sessionFieldsChanged} session rows changed, ${sum.extrasAdded} extras and ${sum.eventsAdded} events added, ${sum.rebuiltSkipped} rebuilt files skipped${errors ? `, errors: ${errors}` : ""}`,
+				`  ${source}: ${sum.visited} files visited, ${sum.sessionsAdded} sessions added, ${sum.messagesAdded} messages added, ${sum.sessionFieldsChanged} session rows changed, ${sum.extrasAdded} extras and ${sum.eventsAdded} events added, ${sum.rebuiltSkipped} rebuilt files skipped${wireAndTwins(sum)}${errors ? `, errors: ${errors}` : ""}`,
 			);
 		}
 		if (result.hook) {

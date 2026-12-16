@@ -128,6 +128,13 @@ export interface ProspectorConfig {
 	 * name in `sources`, and a leading ~ is expanded.
 	 */
 	sourcePaths?: string[];
+	/**
+	 * Other prospector databases, opened read-only, whose sessions count as primary
+	 * when a secondary source's session is checked for a twin: the same conversation
+	 * recorded by another source. A session with a twin there is stored as a link to it.
+	 * A leading ~ is expanded.
+	 */
+	twinIndexes?: string[];
 }
 
 // ─── Session ───
@@ -306,6 +313,12 @@ export interface SourceSyncSummary {
 	wireAdded: number;
 	/** Of those, the bodies stored as one block because their layout did not compose back (see `wire-store.ts`). */
 	wireStoredWhole: number;
+	/** Sessions of a secondary source stored as a link to their twin, with no copy ever stored. */
+	twinsLinked: number;
+	/** Copies of a secondary source's sessions stored before their twin arrived, now dropped for a link. */
+	twinCopiesDropped: number;
+	/** Copies with a twin that stay because analysis output refers to them; a later sync drops them once it is gone. */
+	twinCopiesKept: number;
 	/** Errors by class. */
 	errors: Record<string, number>;
 }

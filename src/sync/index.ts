@@ -4,6 +4,8 @@ import * as v8 from "node:v8";
 import { SyncFault, faultClassOf } from "./faults.js";
 import { getSessionRow, upsertSession, getCursor, updateCursor, updateMessageCount, insertMessage, countMessages, upsertBackgroundTask, type MessageInsert } from "../db/queries.js";
 import { indexSessionTerms } from "../db/keyword-queries.js";
+import { addTwinKeys, getTwin, getTwinCursor, twinKeysOf, updateTwinCursor, type TwinRow } from "../db/twin-queries.js";
+import { Twins } from "./twins.js";
 import type { DiscoverOptions } from "./scanner.js";
 import { ingestSubagentArtifacts } from "./subagent-artifacts.js";
 import type { SourceSyncSummary, SyncResult } from "../types.js";
@@ -36,6 +38,11 @@ export interface FileEvent {
 }
 
 export interface SyncOptions {
+	/**
+	 * Other prospector databases whose sessions count as primary when a secondary
+	 * source's session is checked for a twin. Each is opened read-only.
+	 */
+	twinIndexes?: string[];
 	reread?: boolean;
 	/** Called as each file starts and finishes. */
 	onFile?: (event: FileEvent) => void;
@@ -89,140 +96,193 @@ export async function runSync(
 	// because cursors are keyed by file path.
 	const claimed = new Set<string>();
 	const summary = (source: string): SourceSyncSummary =>
-		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, wireAdded: 0, wireStoredWhole: 0, errors: {} });
+		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, wireAdded: 0, wireStoredWhole: 0, twinsLinked: 0, twinCopiesDropped: 0, twinCopiesKept: 0, errors: {} });
 
-	for (const adapter of active) {
-		for (const disc of await adapter.discover()) {
-			try {
-				if (claimed.has(disc.filePath)) continue;
-				if (opts?.project && disc.project !== opts.project) continue;
-				claimed.add(disc.filePath);
+	const twins = await Twins.open(db, active, opts?.twinIndexes ?? [], result.errors);
+	try {
+		for (const adapter of active) {
+			for (const disc of await adapter.discover()) {
+				try {
+					if (claimed.has(disc.filePath)) continue;
+					if (opts?.project && disc.project !== opts.project) continue;
+					claimed.add(disc.filePath);
 
-				const cursor = await getCursor(db, disc.filePath);
+					// A session of a secondary source stored as a link to its twin has no session row;
+					// its cursor is on the link.
+					const secondary = twins?.isSecondary(adapter.source) === true;
+					const cursor = (await getCursor(db, disc.filePath)) ?? (secondary ? await getTwinCursor(db, disc.filePath) : undefined);
 
-				// Skip unchanged files
-				// `reread` ignores the cursor: it is how a session indexed before the extras
-				// existed gains them. Messages insert with INSERT OR IGNORE, so a message
-				// already stored keeps its row.
-				if (!opts?.reread && cursor && cursor.last_modified >= disc.mtime) {
-					result.sessionsSkipped++;
-					continue;
-				}
-
-				// `visited` counts files examined: read or attempted, not skipped as unchanged. A file
-				// that fails its read counts here and in `errors`.
-				summary(disc.source).visited++;
-				const sum = summary(disc.source);
-				const startLine = opts?.reread ? 0 : (cursor?.last_line ?? 0);
-				opts?.onFile?.({ phase: "start", file: disc.filePath, source: disc.source, size: disc.size });
-
-				// A source that cannot read in batches holds the whole file in memory; one too large for
-				// that ends as a classified error for this file, never a crash of the run.
-				if (!adapter.readBatches && disc.size > (opts?.maxWholeFileBytes ?? MAX_WHOLE_FILE_BYTES)) {
-					throw new SyncFault("file-too-large-for-adapter", `${disc.filePath} is ${disc.size} bytes and its source reads a whole file at once`);
-				}
-				const batches: AsyncGenerator<ParsedSession> = adapter.readBatches ? adapter.readBatches(disc, startLine) : singleBatch(adapter.read(disc, startLine));
-
-				// The file is imported batch by batch, each batch in its own transaction that also
-				// advances the cursor. A failure partway therefore keeps the batches already written and
-				// the cursor at the end of the last one, and the next sync resumes from there. The file's
-				// `last_modified` moves only with the final batch, so an unfinished file is read again.
-				let existingBefore: Record<string, unknown> | undefined;
-				let sessionId = "";
-				let first = true;
-				let rebuiltFile = false;
-				let inserted = 0;
-				let extrasAdded = 0;
-				let eventsAdded = 0;
-				let wireAdded = 0;
-				let wireWhole = 0;
-				let forks = 0;
-				const budget = opts?.heapBudgetBytes ?? heapBudget();
-				for await (const parsed of batches) {
-					if (first) {
-						sessionId = parsed.session.id;
-						existingBefore = await getSessionRow(db, sessionId);
-						rebuiltFile = Boolean(parsed.rebuilt);
+					// Skip unchanged files
+					// `reread` ignores the cursor: it is how a session indexed before the extras
+					// existed gains them. Messages insert with INSERT OR IGNORE, so a message
+					// already stored keeps its row.
+					if (!opts?.reread && cursor && cursor.last_modified >= disc.mtime) {
+						result.sessionsSkipped++;
+						continue;
 					}
-					const isLast = parsed.lastBatch !== false;
-					// The host travels with the adapter, not with the transcript: a mirrored tree keeps
-					// the host name of the machine that wrote it, and a local root gets this machine.
-					if (adapter.host) parsed.session.host = adapter.host;
-					// Only the final batch stamps the file as read. Before that the stamp is 0, even for a file
-					// already indexed: an interrupted re-read must not leave it looking current.
-					parsed.session.last_modified = isLast ? disc.mtime : 0;
-					const keepOnly = rebuiltFile && existingBefore !== undefined;
-					const write = db.transaction(async () => {
-						// A rebuild an export wrote is never a source of session fields, extras, events or a
-						// cursor. Messages it holds that the index lacks still insert, and a session the index
-						// has never seen is created from it so it is not lost.
-						if (!keepOnly) await upsertSession(db, parsed.session);
-						const stored: MessageInsert[] = [];
-						for (const m of parsed.messages) {
-							if (await insertMessage(db, m)) {
-								inserted++;
-								stored.push(m);
-							}
-						}
-						// The terms of the messages this batch stored join the term index in the same
-						// transaction, so a session's keywords and every other session's ranking move
-						// with the messages and need no rebuild. A message already stored is not counted again.
-						await indexSessionTerms(db, stored);
-						if (keepOnly) {
-							// The count is derived from the stored rows, not a field taken from the rebuild.
-							await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
-							return;
-						}
-						// `rebuilt` belongs to the whole file, so the first batch decides it for every batch.
-						if (!rebuiltFile) {
-							for (const x of parsed.extras ?? []) if (await insertMessageExtras(db, x, sessionId)) extrasAdded++;
-							for (const ev of parsed.events ?? []) if (await upsertSessionEvent(db, ev)) eventsAdded++;
-						}
-						// A backgrounded call's completion record, when the source has one. Same transaction
-						// as the messages: the completion is a fact about a call in this session.
-						for (const t of parsed.backgroundTasks ?? []) await upsertBackgroundTask(db, t);
+
+					// `visited` counts files examined: read or attempted, not skipped as unchanged. A file
+					// that fails its read counts here and in `errors`.
+					summary(disc.source).visited++;
+					const sum = summary(disc.source);
+					const startLine = opts?.reread ? 0 : (cursor?.last_line ?? 0);
+					opts?.onFile?.({ phase: "start", file: disc.filePath, source: disc.source, size: disc.size });
+
+					// A source that cannot read in batches holds the whole file in memory; one too large for
+					// that ends as a classified error for this file, never a crash of the run.
+					if (!adapter.readBatches && disc.size > (opts?.maxWholeFileBytes ?? MAX_WHOLE_FILE_BYTES)) {
+						throw new SyncFault("file-too-large-for-adapter", `${disc.filePath} is ${disc.size} bytes and its source reads a whole file at once`);
+					}
+					const batches: AsyncGenerator<ParsedSession> = adapter.readBatches ? adapter.readBatches(disc, startLine) : singleBatch(adapter.read(disc, startLine));
+
+					// The file is imported batch by batch, each batch in its own transaction that also
+					// advances the cursor. A failure partway therefore keeps the batches already written and
+					// the cursor at the end of the last one, and the next sync resumes from there. The file's
+					// `last_modified` moves only with the final batch, so an unfinished file is read again.
+					let existingBefore: Record<string, unknown> | undefined;
+					let sessionId = "";
+					let first = true;
+					let rebuiltFile = false;
+					let inserted = 0;
+					let extrasAdded = 0;
+					let eventsAdded = 0;
+					let wireAdded = 0;
+					let wireWhole = 0;
+					let forks = 0;
+					let twin: TwinRow | undefined;
+					let twinOutcome: "linked" | "dropped" | "kept" | undefined;
+					const storeWire = async (records: ParsedSession["wire"]) => {
 						// Recorded bodies, in the order their chains grew, so each extends the one before it.
-						for (const w of wireInOrder(parsed.wire)) {
+						for (const w of wireInOrder(records)) {
 							const stored = await putWireRecord(db, w);
 							if (stored !== "exists") wireAdded++;
 							if (stored === "stored-whole") wireWhole++;
 						}
-						await updateCursor(db, sessionId, parsed.processedCount, parsed.session.last_modified);
-						await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
-					});
-					await write();
-					forks += parsed.forksResolved;
-					first = false;
-					// Nothing of a batch is kept: its arrays go out of scope here. A file that would still
-					// outgrow the heap stops with a classified error; what it wrote is committed.
-					if (!isLast && heapUsed() > budget) {
-						throw new SyncFault("heap-budget", `${disc.filePath}: the heap passed its budget after ${parsed.processedCount} lines; the next sync resumes there`);
+					};
+					const budget = opts?.heapBudgetBytes ?? heapBudget();
+					for await (const parsed of batches) {
+						if (first) {
+							sessionId = parsed.session.id;
+							existingBefore = await getSessionRow(db, sessionId);
+							rebuiltFile = Boolean(parsed.rebuilt);
+						}
+						const isLast = parsed.lastBatch !== false;
+						// The host travels with the adapter, not with the transcript: a mirrored tree keeps
+						// the host name of the machine that wrote it, and a local root gets this machine.
+						if (adapter.host) parsed.session.host = adapter.host;
+						// Only the final batch stamps the file as read. Before that the stamp is 0, even for a file
+						// already indexed: an interrupted re-read must not leave it looking current.
+						parsed.session.last_modified = isLast ? disc.mtime : 0;
+						if (secondary && twins) {
+							if (first) twin = await getTwin(db, sessionId);
+							const match = twin ? undefined : await twins.find(twinKeysOf(parsed.messages));
+							if (match) {
+								const outcome = await twins.link(sessionId, adapter.source, disc.filePath, match);
+								twin = await getTwin(db, sessionId);
+								twinOutcome = outcome === "kept" ? "kept" : existingBefore ? "dropped" : "linked";
+								if (outcome === "dropped") {
+									// What this read had stored of the copy went with it.
+									inserted = 0;
+									extrasAdded = 0;
+									eventsAdded = 0;
+								}
+							}
+						}
+						const linked = twin?.state === "linked";
+						const keepOnly = rebuiltFile && existingBefore !== undefined;
+						const write = db.transaction(async () => {
+							// A session stored as a link keeps its recorded bodies and its cursor, and no copy.
+							if (linked) {
+								await storeWire(parsed.wire);
+								await updateTwinCursor(db, sessionId, parsed.processedCount, parsed.session.last_modified);
+								return;
+							}
+							// A rebuild an export wrote is never a source of session fields, extras, events or a
+							// cursor. Messages it holds that the index lacks still insert, and a session the index
+							// has never seen is created from it so it is not lost.
+							if (!keepOnly) await upsertSession(db, parsed.session);
+							const stored: MessageInsert[] = [];
+							for (const m of parsed.messages) {
+								if (await insertMessage(db, m)) {
+									inserted++;
+									stored.push(m);
+								}
+							}
+							// The terms of the messages this batch stored join the term index in the same
+							// transaction, so a session's keywords and every other session's ranking move
+							// with the messages and need no rebuild. A message already stored is not counted again.
+							await indexSessionTerms(db, stored);
+							await addTwinKeys(db, stored);
+							if (keepOnly) {
+								// The count is derived from the stored rows, not a field taken from the rebuild.
+								await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
+								return;
+							}
+							// `rebuilt` belongs to the whole file, so the first batch decides it for every batch.
+							if (!rebuiltFile) {
+								for (const x of parsed.extras ?? []) if (await insertMessageExtras(db, x, sessionId)) extrasAdded++;
+								for (const ev of parsed.events ?? []) if (await upsertSessionEvent(db, ev)) eventsAdded++;
+							}
+							// A backgrounded call's completion record, when the source has one. Same transaction
+							// as the messages: the completion is a fact about a call in this session.
+							for (const t of parsed.backgroundTasks ?? []) await upsertBackgroundTask(db, t);
+							await storeWire(parsed.wire);
+							await updateCursor(db, sessionId, parsed.processedCount, parsed.session.last_modified);
+							await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
+						});
+						await write();
+						forks += parsed.forksResolved;
+						first = false;
+						// Nothing of a batch is kept: its arrays go out of scope here. A file that would still
+						// outgrow the heap stops with a classified error; what it wrote is committed.
+						if (!isLast && heapUsed() > budget) {
+							throw new SyncFault("heap-budget", `${disc.filePath}: the heap passed its budget after ${parsed.processedCount} lines; the next sync resumes there`);
+						}
 					}
-				}
-				const now = sessionId ? await getSessionRow(db, sessionId) : undefined;
-				opts?.onFile?.({ phase: "finish", file: disc.filePath, source: disc.source, size: disc.size });
+					const now = sessionId ? await getSessionRow(db, sessionId) : undefined;
+					opts?.onFile?.({ phase: "finish", file: disc.filePath, source: disc.source, size: disc.size });
 
-				sum.messagesAdded += inserted;
-				result.messagesInserted += inserted;
-				if (rebuiltFile && existingBefore) {
-					sum.rebuiltSkipped++;
-					continue;
+					sum.messagesAdded += inserted;
+					result.messagesInserted += inserted;
+					if (twinOutcome === "linked") sum.twinsLinked++;
+					else if (twinOutcome === "dropped") sum.twinCopiesDropped++;
+					else if (twinOutcome === "kept") sum.twinCopiesKept++;
+					if (rebuiltFile && existingBefore) {
+						sum.rebuiltSkipped++;
+						continue;
+					}
+					sum.extrasAdded += extrasAdded;
+					sum.eventsAdded += eventsAdded;
+					sum.wireAdded += wireAdded;
+					sum.wireStoredWhole += wireWhole;
+					// A session stored as a link has no session row to add or change.
+					if (twin?.state !== "linked") {
+						if (!existingBefore) sum.sessionsAdded++;
+						else if (now && SESSION_FIELDS.some((k) => existingBefore![k] !== now[k])) sum.sessionFieldsChanged++;
+					}
+					result.sessionsProcessed++;
+					result.forksResolved += forks;
+				} catch (err) {
+					result.errors.push(`${disc.filePath}: ${err instanceof Error ? err.message : String(err)}`);
+					const errors = summary(disc.source).errors;
+					const faultClass = faultClassOf(err);
+					errors[faultClass] = (errors[faultClass] ?? 0) + 1;
 				}
-				sum.extrasAdded += extrasAdded;
-				sum.eventsAdded += eventsAdded;
-				sum.wireAdded += wireAdded;
-				sum.wireStoredWhole += wireWhole;
-				if (!existingBefore) sum.sessionsAdded++;
-				else if (now && SESSION_FIELDS.some((k) => existingBefore![k] !== now[k])) sum.sessionFieldsChanged++;
-				result.sessionsProcessed++;
-				result.forksResolved += forks;
-			} catch (err) {
-				result.errors.push(`${disc.filePath}: ${err instanceof Error ? err.message : String(err)}`);
-				const errors = summary(disc.source).errors;
-				const faultClass = faultClassOf(err);
-				errors[faultClass] = (errors[faultClass] ?? 0) + 1;
 			}
 		}
+
+		// Copies of a secondary source stored before their twin arrived, in this run or an
+		// earlier one, go once the run's primary sessions are in the index.
+		try {
+			await twins?.sweep((source, outcome) => {
+				if (outcome === "dropped") summary(source).twinCopiesDropped++;
+				else summary(source).twinCopiesKept++;
+			});
+		} catch (err) {
+			result.errors.push(`twin sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	} finally {
+		await twins?.close();
 	}
 
 	// Parent links a source can only resolve against the whole index, after every

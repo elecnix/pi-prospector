@@ -3,6 +3,7 @@ import { BUSY_TIMEOUT_MS, type AsyncDatabase } from "./async-db.js";
 import { migrateDecisionsToAssertions } from "./assertions.js";
 import { NOT_REVISED_LIVE, NOT_MUTED_LIVE } from "./current-generation.js";
 import { ensureTermIndex } from "./keyword-queries.js";
+import { ensureTwinKeys } from "./twin-queries.js";
 import { isChildRunSessionPath, parentKindOf, parentSessionFromRunPath } from "../sync/pi-naming.js";
 import { repairCodexParents } from "../sync/sources/codex/parent-link.js";
 
@@ -606,6 +607,30 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 		);
 		CREATE INDEX IF NOT EXISTS idx_wire_records_chain ON wire_records(chain, timestamp);
 		CREATE INDEX IF NOT EXISTS idx_wire_records_session ON wire_records(session_id);
+
+		-- Sessions of a secondary source stored as a link to their twin, the session of
+		-- another source that recorded the same conversation (src/db/twin-queries.ts).
+		-- A linked session keeps its wire records and this row, and the row carries the
+		-- cursor its file is read from, since the session has no row in sessions.
+		CREATE TABLE IF NOT EXISTS session_twins (
+			session_id TEXT PRIMARY KEY,
+			source TEXT NOT NULL,
+			file_path TEXT NOT NULL,
+			twin_session_id TEXT NOT NULL,
+			twin_index TEXT NOT NULL,
+			state TEXT NOT NULL,
+			last_line INTEGER NOT NULL DEFAULT 0,
+			last_modified REAL NOT NULL DEFAULT 0,
+			linked_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_session_twins_file ON session_twins(file_path);
+
+		-- How far each index of primary sessions has been searched for the twins of
+		-- copies stored earlier: the last message rowid seen, '' naming this database.
+		CREATE TABLE IF NOT EXISTS twin_sweeps (
+			corpus TEXT PRIMARY KEY,
+			last_rowid INTEGER NOT NULL
+		);
 	`);
 
 	// Create indexes after schema evolution (they may reference new columns)
@@ -686,6 +711,10 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 	// parent it now names through them, including on the first migration of a database
 	// written before the triggers existed.
 	await repairCodexParents(db);
+	// The twin keys a secondary source's sessions are matched by, built from the messages
+	// when missing and kept by sync afterwards. Last, because it reads columns that
+	// addMissingColumns adds to an older messages table.
+	await ensureTwinKeys(db);
 }
 
 /**

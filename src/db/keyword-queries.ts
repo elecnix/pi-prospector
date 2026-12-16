@@ -104,6 +104,17 @@ export async function indexSessionTerms(db: AsyncDatabase, messages: readonly Te
 	}
 }
 
+/**
+ * Take a session out of the index, for a session the sync removes. Each of its terms
+ * counts one session fewer, and a term no session has left goes.
+ */
+export async function removeSessionTerms(db: AsyncDatabase, sessionId: string): Promise<void> {
+	const mine = "SELECT term FROM session_terms WHERE session_id = ?";
+	await db.prepare(`UPDATE term_sessions SET sessions = sessions - 1 WHERE term IN (${mine})`).run(sessionId);
+	await db.prepare(`DELETE FROM term_sessions WHERE sessions <= 0 AND term IN (${mine})`).run(sessionId);
+	await db.prepare("DELETE FROM session_terms WHERE session_id = ?").run(sessionId);
+}
+
 /** Build the index from every message in the table. The index is empty when this runs. */
 async function rebuildTermIndex(db: AsyncDatabase): Promise<void> {
 	const page = db.prepare(
