@@ -284,23 +284,50 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 		if (consumer) links.set(w, consumer);
 	}
 	// A consumer that no write matches reads a file an earlier call wrote under a
-	// variable: `B=$(mktemp)` names a path the transcript never shows, and the
-	// next call names it by the path `mktemp` printed. The latest unsent draft
-	// before it is that file.
+	// variable: `B=$(mktemp)` names a path the transcript never shows. A later
+	// call that names the variable reads the latest unsent draft under it. A
+	// call that names a path, or another variable, reads a draft only when a
+	// call that names the draft's variable printed the path's random part: the
+	// last segment before the draft's file name, such as `tmp.AbC123`.
 	// The draft must be what the consumer reads: a JSON payload for a tool call, prose otherwise.
 	const readsAs = (w: FileWrite, c: FileConsumer): boolean => (c.reader.as === "json" ? parseJsonObject(w.text) !== null : isProseLike(w.text));
-	// The call that made a temp file may print its path, and a send of that path reads that call's draft.
-	const printed = (w: FileWrite, key: string): boolean => {
-		const result = w.inv.outcome ? rows.get(w.inv.outcome.messageId)?.row.content_text : null;
-		return typeof result === "string" && result.includes(key);
+	const shellCalls = stream.invocations.flatMap((inv, ordinal) => {
+		const command = shellNames.has(inv.name.toLowerCase()) ? inv.args["command"] : null;
+		const result = inv.outcome ? rows.get(inv.outcome.messageId)?.row.content_text : null;
+		return typeof command === "string" ? [{ ordinal, command, result: typeof result === "string" ? result : "" }] : [];
+	});
+	/** Whether a command binds a variable to a new temp file, which makes the next file under that name another file. */
+	const bindsTemp = (command: string, name: string): boolean => new RegExp(`(?:^|[\\s;&|(])(?:export\\s+|local\\s+)?${name}=["']?\\$\\(\\s*mktemp\\b`, "m").test(command);
+	// A write to the same variable is the same file when it shares the call, or when it did not bind the variable again.
+	const sameTemp = (earlier: FileWrite, later: FileWrite): boolean => later.inv === earlier.inv || !later.fresh;
+	/** Whether a call that names the draft's variable, while the variable held that file, printed the random part of the path the consumer sends. */
+	const printed = (w: FileWrite, c: FileConsumer): boolean => {
+		const v = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$/.exec(w.key);
+		if (v === null || !c.key.endsWith(v[2]!) || c.key.length === v[2]!.length) return false;
+		const name = v[1]!;
+		const before = c.key.slice(0, c.key.length - v[2]!.length).replace(/\/+$/, "");
+		const prefix = before.slice(before.lastIndexOf("/") + 1);
+		if (prefix === "" || prefix.includes("$")) return false;
+		const names = new RegExp(`\\$\\{?${name}\\b`);
+		const bound = shellCalls.filter((s) => bindsTemp(s.command, name)).map((s) => s.ordinal);
+		const start = Math.max(-1, ...bound.filter((o) => o <= w.ordinal));
+		const end = Math.min(c.ordinal, ...bound.filter((o) => o > w.ordinal));
+		return shellCalls.some((s) => s.ordinal >= start && s.ordinal < end && names.test(s.command) && s.result.includes(prefix));
 	};
 	for (const c of consumers) {
 		if (writes.some((w) => after(w, c) && sameFile(w, c))) continue;
-		// A later write to the same variable replaces a draft only when it did not bind the variable to a new file.
-		const drafts = writes.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && readsAs(w, c) && !replacedBefore(w, c, (w2) => w2.key === w.key && !w2.fresh));
-		const named = isVariableKey(c.key) ? [] : drafts.filter((w) => printed(w, c.key));
-		const draft = (named.length > 0 ? named : drafts).pop();
-		if (draft) links.set(draft, c);
+		const unsent = (w: FileWrite): boolean => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && !replacedBefore(w, c, (w2) => w2.key === w.key && sameTemp(w, w2));
+		const drafts = writes.filter((w) => unsent(w) && readsAs(w, c));
+		// A later call that names the variable reads the draft under it; any other reads a draft a call printed its path for.
+		const anchor = drafts.filter((w) => w.key === c.key || printed(w, c)).pop();
+		if (anchor === undefined) continue;
+		// The file holds the write that started it and every later append to it, so each of those passages is sent.
+		const same = writes.filter((w) => unsent(w) && w.key === anchor.key);
+		let lo = same.indexOf(anchor);
+		while (lo > 0 && !same[lo]!.overwrites && sameTemp(same[lo - 1]!, same[lo]!)) lo--;
+		let hi = same.indexOf(anchor);
+		while (hi + 1 < same.length && sameTemp(same[hi]!, same[hi + 1]!)) hi++;
+		for (const w of same.slice(lo, hi + 1)) links.set(w, c);
 	}
 	// A full write that edits change before the send reaches the reader with
 	// those edits applied; each edit still records its own passage.

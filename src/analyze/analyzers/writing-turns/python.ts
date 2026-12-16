@@ -133,7 +133,10 @@ export function readPythonScript(src: string): PythonReading {
 	// `name = "…"`: a variable holding a literal, which a dict or a call may
 	// name later. A name can be bound again, so a use reads the binding before it.
 	const bindings: Array<{ name: string; n: number; at: number }> = [];
-	for (const m of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\(\s*)?__S(\d+)__/g)) bindings.push({ name: m[1]!, n: Number(m[2]), at: m.index });
+	// Only an assignment binds: `f(body="…")` and `def f(body="…")` sit inside brackets.
+	for (const m of code.matchAll(/(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]+)?=(?!=)\s*(?:\(\s*)?__S(\d+)__/g)) {
+		if (depthAt(code, m.index) === 0) bindings.push({ name: m[1]!, n: Number(m[2]), at: m.index });
+	}
 	/** The literal a placeholder or a variable stands for at a point of the script. */
 	const literalAt = (ref: string, at: number): number | undefined => {
 		const index = /^__S(\d+)__$/.exec(ref)?.[1];

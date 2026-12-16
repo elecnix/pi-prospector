@@ -130,6 +130,24 @@ function programName(word: ShellWord | undefined): string {
 }
 
 /** Read one shell command for the texts, file writes and file consumers in it. */
+/** The short options of `git commit` and `git merge` that take a value: `-m`, `-F`, `-c`, `-C`, `-t`. */
+const GIT_COMMIT_VALUED = ["m", "F", "c", "C", "t"];
+
+/**
+ * The first option of a short-option cluster such as `-am"msg"` that takes a
+ * value, and the text glued after it. Git reads the rest of the word as that
+ * value, or the next word when nothing is glued. `-S` and `-u` take an
+ * optional glued value and end the cluster too. Null for a long option.
+ */
+function shortOptionValue(word: string): { option: string | null; attached: string } | null {
+	if (word.startsWith("--")) return null;
+	for (let i = 1; i < word.length; i++) {
+		const ch = word[i]!;
+		if (GIT_COMMIT_VALUED.includes(ch) || ch === "S" || ch === "u") return { option: ch, attached: word.slice(i + 1) };
+	}
+	return { option: null, attached: "" };
+}
+
 export function readShellCommand(command: string): ShellReading {
 	const { skeleton, heredocs } = splitHeredocs(command);
 	const reading: ShellReading = { texts: [], writes: [], consumers: [] };
@@ -350,15 +368,22 @@ export function readShellCommand(command: string): ShellReading {
 		let file: Value | null = null;
 		for (let k = j + 1; k < words.length; k++) {
 			const w = words[k]!.text;
-			if (/^-[a-zA-Z]*m$/.test(w) || w === "--message") {
+			const short = /^-[A-Za-z]/.test(w) ? shortOptionValue(w) : null;
+			if (short !== null && (short.option === "m" || short.option === "F")) {
+				// `-m msg`, `-mmsg`, `-am msg`, `-am"msg"`, and the same for `-F`.
+				const word = short.attached !== "" ? { ...words[k]!, text: short.attached } : words[k + 1];
+				if (short.attached === "") k++;
+				if (word && short.option === "m") messages.push(valueOf(word));
+				else if (word) file = fileValue(word);
+			} else if (short !== null && short.option !== null && short.attached === "" && GIT_COMMIT_VALUED.includes(short.option)) {
+				k++;
+			} else if (w === "--message") {
 				const next = words[k + 1];
 				if (next) messages.push(valueOf(next));
 				k++;
-			} else if (/^-m./.test(w)) {
-				messages.push(valueOf({ ...words[k]!, text: w.slice(2) }));
 			} else if (w.startsWith("--message=")) {
 				messages.push(valueOf({ ...words[k]!, text: w.slice("--message=".length) }));
-			} else if (w === "-F" || w === "--file") {
+			} else if (w === "--file") {
 				const next = words[k + 1];
 				if (next) file = fileValue(next);
 				k++;

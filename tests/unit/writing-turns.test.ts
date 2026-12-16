@@ -80,6 +80,14 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("reads << inside arithmetic as a shift, not a heredoc", () => {
+		for (const shift of ["echo $((1 << 2))", "(( n = 1 << 2 ))", `echo "$((1 << 2))"`]) {
+			const { skeleton, heredocs } = splitHeredocs(`${shift}\ngh pr create --title "Fix retries" --body done`);
+			assert.deepEqual(heredocs, [], shift);
+			assert.equal(skeleton.split("\n").length, 2, shift);
+		}
+	});
+
 	it("reads quoted or escaped digits before > as a word, and bare digits as a descriptor", () => {
 		for (const command of [`echo "2">out`, "echo \\2>out"]) {
 			assert.deepEqual(shellStatements(command)[0]!.map((w) => [w.text, w.redirect]), [["echo", null], ["2", null], [">", ">"], ["out", null]], command);
@@ -336,6 +344,10 @@ describe("toolTexts", () => {
 });
 
 describe("readerText", () => {
+	it("puts each HTML table cell on its own line and each row in its own block", () => {
+		assert.equal(readerText("<table><tr><th>Name</th><th>State</th></tr><tr><td>First</td><td>Second</td></tr></table>", "html").text, "Name\nState\n\nFirst\nSecond");
+	});
+
 	it("keeps a Markdown text as its reader sees it, with code blocks, trailers, the attribution line and the signature", () => {
 		const raw = "From: test-agent\r\n\r\nRun `make` once.\n\n```bash\nmake test\n\n\n  make lint\n```\n\n~~~\nraw\n~~~\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nCo-Authored-By: Someone <x@example.com>\n";
 		assert.deepEqual(readerText(raw, "markdown"), { text: raw.replace(/\r\n/g, "\n").trim(), codeBlocks: 2 });
@@ -359,6 +371,10 @@ describe("isProseLike and looksLikeCode", () => {
 	it("judges an HTML page by its visible text", () => {
 		assert.equal(isProseLike("<p>The retry loop now stops after three attempts in a row.</p><p>Each attempt waits twice as long as the one before.</p>"), true);
 		assert.equal(isProseLike("<pre>The retry loop now stops after three attempts in a row.\nEach attempt waits twice as long as the one before.</pre>"), false);
+	});
+
+	it("reads Markdown that quotes HTML tags in code spans as Markdown", () => {
+		assert.equal(isProseLike("Wrap the sample in a `<pre>` element. Add the closing `</pre>` tag after the code. That keeps spacing."), true);
 	});
 
 	it("counts a sentence of 25 characters, and one that quotes a sentence inside it", () => {
@@ -404,6 +420,31 @@ describe("findWritingTexts", () => {
 		assert.deepEqual(all.map((t) => [t.via, t.field, t.path, t.replaces]), [["file_edit", "new_str", "/repo/README.md", "Old passage."], ["file_edit", "new_str", "/repo/README.md", null], ["file_write", "file_text", "/repo/docs/guide.md", null]]);
 	});
 
+	it("reads a git message or message file attached to a flag or a flag cluster", () => {
+		assert.deepEqual(texts(bash(`git commit -am"fix: stop retrying"`)).map((t) => [t.kind, t.text]), [["commit_message", "fix: stop retrying"]]);
+		const fromFile = texts(bash(`cat > msg.txt <<'EOF'\nfix: stop retrying\n\n${PROSE}\nEOF\ngit commit -aFmsg.txt`));
+		assert.deepEqual(fromFile.map((t) => [t.kind, t.path]), [["commit_message", "msg.txt"]]);
+	});
+
+	it("links a later send of a printed path only to a draft whose call printed it", () => {
+		const sent = bash(`F=$(mktemp) && cat > "$F" <<'EOF'\n${PROSE}\nEOF\necho "$F"`);
+		sent[1]!.content_text = "/tmp/tmp.First1";
+		const notes = bash(`G=$(mktemp) && cat > "$G" <<'EOF'\n${PROSE2}\nEOF`);
+		const all = texts(sent, bash(`gh pr create --title "fix: retries" --body-file /tmp/tmp.First1`), notes, bash(`gh pr edit 3 --body-file /tmp/tmp.First1`));
+		assert.deepEqual(all.filter((t) => t.kind !== "pr_title").map((t) => [t.kind, t.text]), [["pr_body", PROSE], ["document", PROSE2]]);
+	});
+
+	it("links every passage of a temp file built by a write and appends, in one call or across calls", () => {
+		const one = bash(`F=$(mktemp) && cat > "$F" <<'EOF'\n${PROSE}\nEOF\ncat >> "$F" <<'EOF'\n${PROSE2}\nEOF\necho "$F"`);
+		one[1]!.content_text = "/tmp/tmp.Both1";
+		const send = (): MessageRow[] => bash(`gh issue create --title "Retries never stop" --body-file /tmp/tmp.Both1`);
+		const kinds = (...rows: MessageRow[][]): string[] => texts(...rows).filter((t) => t.kind !== "issue_title").map((t) => t.kind);
+		assert.deepEqual(kinds(one, send()), ["issue_body", "issue_body"]);
+		const first = bash(`F=$(mktemp) && cat > "$F" <<'EOF'\n${PROSE}\nEOF\necho "$F"`);
+		first[1]!.content_text = "/tmp/tmp.Both1";
+		assert.deepEqual(kinds(first, bash(`cat >> "$F" <<'EOF'\n${PROSE2}\nEOF`), send()), ["issue_body", "issue_body"]);
+	});
+
 	it("links a send to the write of its exact path over a same-named file elsewhere", () => {
 		const all = texts(
 			exchange("write", { file_path: "/tmp/pr-body.md", content: PROSE }),
@@ -446,7 +487,7 @@ describe("findWritingTexts", () => {
 
 	it("links a draft written under a mktemp variable to the later call that sends it", () => {
 		const all = texts(
-			bash(`B=$(mktemp) && cat > "$B" <<'EOF'\n${PROSE}\nEOF\nprintf '%s' "$B"`),
+			exchange("bash", { command: `B=$(mktemp) && cat > "$B" <<'EOF'\n${PROSE}\nEOF\nprintf '%s' "$B"` }, { result: "/var/folders/x/T/tmp.AbC123" }),
 			bash(`gh pr edit 8 --body-file /var/folders/x/T/tmp.AbC123`),
 		);
 		assert.deepEqual(all.map((x) => [x.kind, x.via]), [["pr_body", "heredoc"]]);
@@ -624,6 +665,11 @@ describe("readPythonScript", () => {
 		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["pr_body", "script_literal"], ["pr_title", "shell_flag"]]);
 	});
 
+	it("binds a name only in an assignment, never in a keyword argument or a default", () => {
+		const script = `import json\nbody = "Draft body text."\nclient.comment(body="LGTM")\ndef post(body="Default"):\n    pass\njson.dump({"body": body}, f)`;
+		assert.deepEqual(readPythonScript(script).payload, { body: "Draft body text." });
+	});
+
 	it("reads a helper's edit from the arguments its parameters name", () => {
 		const head = `body = open(p).read()\ndef rep(s, old, new):\n    return s.replace(old, new)\n`;
 		for (const call of [`body = rep(body, "Old passage.", "New passage.")`, `body = rep(body, new="New passage.", old="Old passage.")`]) {
@@ -668,7 +714,7 @@ describe("readShellCommand: Python heredocs", () => {
 
 	it("links a JSON payload written under a mktemp variable to the later call that sends it", () => {
 		const all = texts(
-			bash(`TB=$(mktemp) && cat > "$TB" <<'EOF'\n{"title":"Retries never stop","description":"${PROSE}"}\nEOF`),
+			exchange("bash", { command: `TB=$(mktemp) && cat > "$TB" <<'EOF'\n{"title":"Retries never stop","description":"${PROSE}"}\nEOF\necho "$TB"` }, { result: "/tmp/tmp.Xa81Qz" }),
 			bash(`mcporter call linear save_issue --args "$(cat /tmp/tmp.Xa81Qz)"`),
 		);
 		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["ticket_title", "heredoc"], ["ticket_body", "heredoc"]]);

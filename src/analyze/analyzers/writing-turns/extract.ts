@@ -93,7 +93,7 @@ const HTML_PRE = /<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi;
 
 /** Elements that end a line of text when a browser lays them out. */
 const HTML_BLOCK_TAGS =
-	/<\/?(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|dl|dt|dd|h[1-6]|br|hr|tr|table|thead|tbody|blockquote|figure|figcaption|details|summary|form|label|button|option)\b[^>]*>/gi;
+	/<\/?(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|dl|dt|dd|h[1-6]|br|hr|tr|caption|table|thead|tbody|tfoot|blockquote|figure|figcaption|details|summary|form|label|button|option)\b[^>]*>/gi;
 
 /** A code block between fences longer than any backtick run inside it. */
 function fenced(code: string): string {
@@ -120,7 +120,8 @@ function htmlText(html: string): ReaderText {
 			blocks.push(fenced(code));
 			return `\n\u0000${blocks.length - 1}\u0000\n`;
 		});
-	const text = tidy(decodeEntities(marked.replace(HTML_BLOCK_TAGS, "\n").replace(/<[^>]+>/g, "")));
+	// A table cell starts a line of its own; a row ends a block.
+	const text = tidy(decodeEntities(marked.replace(HTML_BLOCK_TAGS, "\n").replace(/<t[dh]\b[^>]*>/gi, "\n").replace(/<[^>]+>/g, "")));
 	return { text: text.replace(/\u0000(\d+)\u0000/g, (_whole, n: string) => blocks[Number(n)]!), codeBlocks: blocks.length };
 }
 
@@ -188,9 +189,12 @@ export function isProseLike(text: string): boolean {
 	if (parseJsonObject(text) !== null) return false;
 	if (/^\s*#!/.test(text)) return false;
 	// Markup is judged by what a browser shows, with its `<pre>` blocks fenced and then left out.
+	// Outside an HTML page, a tag inside Markdown code is quoted, not markup, so code goes first.
 	const normalized = text.replace(/\r\n?/g, "\n");
-	const marked = looksLikeHtml(normalized) || HTML_BLOCK_MARKUP.test(normalized);
-	const prose = dropFences(marked ? htmlText(normalized).text : normalized).text;
+	const page = looksLikeHtml(normalized);
+	const outside = page ? normalized : dropFences(normalized).text.replace(/(`+)(?!`)[^\n]*?[^`]\1(?!`)/g, "code");
+	const marked = page || HTML_BLOCK_MARKUP.test(outside);
+	const prose = dropFences(marked ? htmlText(outside).text : outside).text;
 	if (looksLikeCode(prose)) return false;
 	// A sentence may run across a hard wrap, but not across a blank line, a list item or a heading.
 	// A stop that a lowercase word follows, as in `prints "done." and exits`, does not end the sentence.

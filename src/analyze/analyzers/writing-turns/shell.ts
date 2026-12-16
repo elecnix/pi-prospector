@@ -51,7 +51,8 @@ export function heredocIndexOf(word: ShellWord): number | null {
 	return m ? Number(m[1]) : null;
 }
 
-type Ctx = { kind: "sh" | "dq" | "sq" | "ansi" | "bt"; depth: number };
+/** A quoting or substitution context. `arith` marks `$((…))` and `((…))`, where `<<` is a shift. */
+type Ctx = { kind: "sh" | "dq" | "sq" | "ansi" | "bt"; depth: number; arith?: boolean };
 
 /**
  * Take every heredoc body out of a command.
@@ -103,9 +104,10 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 			if (top.kind === "dq") {
 				if (ch === '"') stack.pop();
 				else if (ch === "$" && line[p + 1] === "(") {
-					stack.push({ kind: "sh", depth: 1 });
-					rebuilt += "$(";
-					p++;
+					const arith = line[p + 2] === "(";
+					stack.push({ kind: "sh", depth: arith ? 2 : 1, arith });
+					rebuilt += arith ? "$((" : "$(";
+					p += arith ? 2 : 1;
 					continue;
 				} else if (ch === "`") stack.push({ kind: "bt", depth: 0 });
 				rebuilt += ch;
@@ -124,8 +126,15 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 			} else if (ch === "`") {
 				stack.push({ kind: "bt", depth: 0 });
 			} else if (ch === "$" && line[p + 1] === "(") {
-				stack.push({ kind: "sh", depth: 1 });
-				rebuilt += "$(";
+				const arith = line[p + 2] === "(";
+				stack.push({ kind: "sh", depth: arith ? 2 : 1, arith });
+				rebuilt += arith ? "$((" : "$(";
+				p += arith ? 2 : 1;
+				continue;
+			} else if (ch === "(" && line[p + 1] === "(" && /^[\s;&|(]?$/.test(line[p - 1] ?? "")) {
+				// `((…))` at a command's start is arithmetic too.
+				stack.push({ kind: "sh", depth: 2, arith: true });
+				rebuilt += "((";
 				p++;
 				continue;
 			} else if (ch === "(" && stack.length > 1) {
@@ -142,7 +151,7 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 				rebuilt += "<<<";
 				p += 2;
 				continue;
-			} else if (ch === "<" && line[p + 1] === "<") {
+			} else if (ch === "<" && line[p + 1] === "<" && !stack.some((f) => f.arith)) {
 				const parsed = readDelimiter(line, p + 2);
 				if (parsed) {
 					const index = heredocs.length + pending.length;
