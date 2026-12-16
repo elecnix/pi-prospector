@@ -8,6 +8,8 @@ import type { DiscoverOptions } from "./scanner.js";
 import { ingestSubagentArtifacts } from "./subagent-artifacts.js";
 import type { SourceSyncSummary, SyncResult } from "../types.js";
 import type { ParsedSession, SessionSourceAdapter } from "./adapter.js";
+import { putWireRecord } from "./wire-store.js";
+import type { WireRecordInsert } from "../db/wire-queries.js";
 
 /**
  * Ingest every session discovered by the given adapters.
@@ -87,7 +89,7 @@ export async function runSync(
 	// because cursors are keyed by file path.
 	const claimed = new Set<string>();
 	const summary = (source: string): SourceSyncSummary =>
-		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, errors: {} });
+		(result.bySource[source] ??= { visited: 0, sessionsAdded: 0, messagesAdded: 0, sessionFieldsChanged: 0, extrasAdded: 0, eventsAdded: 0, rebuiltSkipped: 0, wireAdded: 0, wireStoredWhole: 0, errors: {} });
 
 	for (const adapter of active) {
 		for (const disc of await adapter.discover()) {
@@ -132,6 +134,8 @@ export async function runSync(
 				let inserted = 0;
 				let extrasAdded = 0;
 				let eventsAdded = 0;
+				let wireAdded = 0;
+				let wireWhole = 0;
 				let forks = 0;
 				const budget = opts?.heapBudgetBytes ?? heapBudget();
 				for await (const parsed of batches) {
@@ -177,6 +181,12 @@ export async function runSync(
 						// A backgrounded call's completion record, when the source has one. Same transaction
 						// as the messages: the completion is a fact about a call in this session.
 						for (const t of parsed.backgroundTasks ?? []) await upsertBackgroundTask(db, t);
+						// Recorded bodies, in the order their chains grew, so each extends the one before it.
+						for (const w of wireInOrder(parsed.wire)) {
+							const stored = await putWireRecord(db, w);
+							if (stored !== "exists") wireAdded++;
+							if (stored === "stored-whole") wireWhole++;
+						}
 						await updateCursor(db, sessionId, parsed.processedCount, parsed.session.last_modified);
 						await updateMessageCount(db, sessionId, await countMessages(db, sessionId));
 					});
@@ -200,6 +210,8 @@ export async function runSync(
 				}
 				sum.extrasAdded += extrasAdded;
 				sum.eventsAdded += eventsAdded;
+				sum.wireAdded += wireAdded;
+				sum.wireStoredWhole += wireWhole;
 				if (!existingBefore) sum.sessionsAdded++;
 				else if (now && SESSION_FIELDS.some((k) => existingBefore![k] !== now[k])) sum.sessionFieldsChanged++;
 				result.sessionsProcessed++;
@@ -242,6 +254,16 @@ export async function runSync(
 	}
 
 	return result;
+}
+
+/** A batch's wire records by chain, then time, then id: the order in which each record can extend the last. */
+function wireInOrder(records: WireRecordInsert[] | undefined): WireRecordInsert[] {
+	if (!records || records.length === 0) return [];
+	return [...records].sort((a, b) => cmp(a.chain, b.chain) || cmp(a.timestamp ?? "", b.timestamp ?? "") || cmp(a.id, b.id));
+}
+
+function cmp(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
 }
 
 export { runSync as sync };

@@ -214,6 +214,16 @@ export const COMMANDS: ProspectCommand[] = [
 		handler: (module) => module.prospectKeywords,
 	}),
 	spec({
+		name: "prospect-wire",
+		description:
+			"Read the wire store: the request and response bodies a source recorded beside its sessions, kept as a graph of blocks. " +
+			"`wire stats [--source <tag>]` shows how many bodies it holds, their size as recorded, and the bytes it spends on them; " +
+			"`wire get <id> [--out <file>]` writes one body's recorded bytes; `wire verify [--source <tag>] [--since <iso>]` rebuilds every body and checks it against its SHA-256. Reads only.",
+		readOnly: true,
+		load: () => import("./wire.js"),
+		handler: (module) => module.prospectWire,
+	}),
+	spec({
 		name: "prospect-diff",
 		flag: "diff",
 		description:

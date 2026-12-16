@@ -9,6 +9,7 @@ import type { AsyncDatabase } from "../db/async-db.js";
 import type { DiscoveredSession } from "../types.js";
 import type { SessionInsert, MessageInsert, BackgroundTaskInsert } from "../db/queries.js";
 import type { MessageExtrasInsert, SessionEventInsert } from "../db/extras-queries.js";
+import type { WireRecordInsert } from "../db/wire-queries.js";
 
 export interface ParsedSession {
 	/** Ready for upsertSessions(). */
@@ -39,6 +40,12 @@ export interface ParsedSession {
 	lastBatch?: boolean;
 	extras?: MessageExtrasInsert[];
 	events?: SessionEventInsert[];
+	/**
+	 * Request and response bodies the source recorded for this batch, kept in the wire
+	 * store beside the session (`src/sync/wire-store.ts`). A record whose id the store
+	 * already holds is skipped, so a source may return a record on every read.
+	 */
+	wire?: WireRecordInsert[];
 	/** Number of source units processed (lines for files, rows for DB sources). */
 	processedCount: number;
 	/** Timestamp to record in the cursor after successful insert. */
@@ -138,10 +145,11 @@ export async function collectBatches(batches: AsyncGenerator<ParsedSession>): Pr
 	let out: ParsedSession | null = null;
 	for await (const b of batches) {
 		if (!out) {
-			out = { ...b, messages: [...b.messages], extras: [...(b.extras ?? [])], events: [...(b.events ?? [])], backgroundTasks: [...(b.backgroundTasks ?? [])] };
+			out = { ...b, messages: [...b.messages], extras: [...(b.extras ?? [])], events: [...(b.events ?? [])], backgroundTasks: [...(b.backgroundTasks ?? [])], wire: [...(b.wire ?? [])] };
 			continue;
 		}
 		out.messages.push(...b.messages);
+		out.wire!.push(...(b.wire ?? []));
 		out.extras!.push(...(b.extras ?? []));
 		out.events!.push(...(b.events ?? []));
 		out.backgroundTasks!.push(...(b.backgroundTasks ?? []));

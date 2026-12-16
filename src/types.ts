@@ -302,6 +302,10 @@ export interface SourceSyncSummary {
 	eventsAdded: number;
 	/** Rebuilt transcripts that were not read as originals. */
 	rebuiltSkipped: number;
+	/** Request and response bodies added to the wire store. */
+	wireAdded: number;
+	/** Of those, the bodies stored as one block because their layout did not compose back (see `wire-store.ts`). */
+	wireStoredWhole: number;
 	/** Errors by class. */
 	errors: Record<string, number>;
 }
