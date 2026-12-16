@@ -88,6 +88,8 @@ type FileWrite = {
 	replaces: string | null;
 	via: "heredoc" | "script_literal" | "file_write" | "file_edit";
 	field: string;
+	/** Whether the write replaces the whole file, so an earlier write of it is no longer what a reader gets. */
+	overwrites: boolean;
 };
 
 type FileConsumer = { ordinal: number; order: number; inv: ToolInvocation; key: string; reader: FileReader };
@@ -225,20 +227,20 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 			const reading = readShellCommand(command);
 			for (const t of reading.texts) fromToolText(inv, { ...t, value: t.text }, t.via);
 			for (const w of reading.writes) {
-				writes.push({ ordinal, order: w.order, inv, key: w.key, path: w.key, text: w.text, replaces: w.replaces, via: w.via, field: w.via === "heredoc" ? "heredoc" : "script" });
+				writes.push({ ordinal, order: w.order, inv, key: w.key, path: w.key, text: w.text, replaces: w.replaces, via: w.via, field: w.via === "heredoc" ? "heredoc" : "script", overwrites: w.overwrites });
 			}
 			for (const c of reading.consumers) consumers.push({ ordinal, order: c.order, inv, key: c.key, reader: c.reader });
 			return;
 		}
 		const path = pathArg(inv.args);
 		if (path !== null && WRITE_TOOLS.has(tool) && typeof inv.args["content"] === "string") {
-			writes.push({ ordinal, order: 0, inv, key: path, path, text: inv.args["content"] as string, replaces: null, via: "file_write", field: "content" });
+			writes.push({ ordinal, order: 0, inv, key: path, path, text: inv.args["content"] as string, replaces: null, via: "file_write", field: "content", overwrites: true });
 			return;
 		}
 		if (path !== null && EDIT_TOOLS.has(tool)) {
 			if (tool === "notebookedit" && inv.args["cell_type"] !== "markdown") return;
 			for (const p of editPairs(inv.args)) {
-				writes.push({ ordinal, order: 0, inv, key: path, path, text: p.text, replaces: p.replaces, via: "file_edit", field: p.field });
+				writes.push({ ordinal, order: 0, inv, key: path, path, text: p.text, replaces: p.replaces, via: "file_edit", field: p.field, overwrites: false });
 			}
 			return;
 		}
@@ -246,10 +248,15 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	});
 
 	// A file's kind is the kind of the first later call that sends it to a reader.
-	const after = (w: FileWrite, c: FileConsumer): boolean => c.ordinal > w.ordinal || (c.ordinal === w.ordinal && c.order > w.order);
+	// A write that a later full write of the same file replaced before the send
+	// is not what the reader got, so it stays an unsent draft.
+	const after = (a: { ordinal: number; order: number }, b: { ordinal: number; order: number }): boolean => b.ordinal > a.ordinal || (b.ordinal === a.ordinal && b.order > a.order);
+	const feeds = (w: FileWrite, c: FileConsumer): boolean => after(w, c) && sameFile(w, c);
+	const replacedBefore = (w: FileWrite, c: FileConsumer, same: (w2: FileWrite) => boolean): boolean =>
+		writes.some((w2) => w2 !== w && w2.overwrites && after(w, w2) && after(w2, c) && same(w2));
 	const links = new Map<FileWrite, FileConsumer>();
 	for (const w of writes) {
-		const consumer = consumers.find((c) => after(w, c) && sameFile(w, c));
+		const consumer = consumers.find((c) => feeds(w, c) && !replacedBefore(w, c, (w2) => feeds(w2, c)));
 		if (consumer) links.set(w, consumer);
 	}
 	// A consumer that no write matches reads a file an earlier call wrote under a
@@ -258,7 +265,9 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	// before it is that file.
 	for (const c of consumers) {
 		if (writes.some((w) => after(w, c) && sameFile(w, c))) continue;
-		const draft = writes.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && isProseLike(w.text)).pop();
+		const draft = writes
+			.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && isProseLike(w.text) && !replacedBefore(w, c, (w2) => w2.key === w.key))
+			.pop();
 		if (draft) links.set(draft, c);
 	}
 	for (const w of writes) {

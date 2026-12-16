@@ -90,6 +90,8 @@ export const PythonReading = Type.Object({
 	bodies: Type.Array(Type.Object({ text: Type.String(), at: Type.Number() })),
 	/** Path literals the script names, in order, and where each sits. */
 	paths: Type.Array(Type.Object({ path: Type.String(), at: Type.Number() })),
+	/** Whether the script reads a file, so a literal it writes changes that file rather than replacing it. */
+	readsFile: Type.Boolean(),
 });
 export type PythonReading = Static<typeof PythonReading>;
 
@@ -102,39 +104,74 @@ export function readPythonScript(src: string): PythonReading {
 	const lit = (n: string): PythonLiteral => literals[Number(n)]!;
 	const used = new Set<number>();
 
-	// `name = "…"`: a variable holding a literal, which a dict may name later.
-	const vars = new Map<string, number>();
-	for (const m of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\(\s*)?__S(\d+)__/g)) vars.set(m[1]!, Number(m[2]));
+	// `name = "…"`: a variable holding a literal, which a dict or a call may
+	// name later. A name can be bound again, so a use reads the binding before it.
+	const bindings: Array<{ name: string; n: number; at: number }> = [];
+	for (const m of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\(\s*)?__S(\d+)__/g)) bindings.push({ name: m[1]!, n: Number(m[2]), at: m.index });
+	/** The literal a placeholder or a variable stands for at a point of the script. */
+	const literalAt = (ref: string, at: number): number | undefined => {
+		const index = /^__S(\d+)__$/.exec(ref)?.[1];
+		if (index !== undefined) return Number(index);
+		return bindings.filter((b) => b.name === ref && b.at < at).pop()?.n;
+	};
+	const REF = "(__S\\d+__|[A-Za-z_][A-Za-z0-9_]*)";
 
-	let payload: Record<string, string> | null = null;
-	if (/\bjson\.dumps?\s*\(/.test(code)) {
-		const fields: Record<string, string> = {};
-		const take = (name: string, ref: string): void => {
-			if (!PAYLOAD_FIELDS.has(name)) return;
-			const index = /^__S(\d+)__$/.exec(ref)?.[1];
-			const n = index !== undefined ? Number(index) : vars.get(ref);
-			if (n === undefined) return;
-			fields[name] = literals[n]!.value;
-			used.add(n);
-		};
+	// The payload is the object a `json.dump` writes: a dict literal, a
+	// `dict(…)` call, or a variable bound to one, with the items the script set
+	// on it by key before the dump. Another dict in the script is not read.
+	const fields: Record<string, string> = {};
+	let dumpAt = 0;
+	const take = (name: string, ref: string): void => {
+		if (!PAYLOAD_FIELDS.has(name) || Object.hasOwn(fields, name)) return;
+		const n = literalAt(ref, dumpAt);
+		if (n === undefined) return;
+		fields[name] = literals[n]!.value;
+		used.add(n);
+	};
+	const readObject = (span: string): void => {
 		// `"title": …` in a dict literal, and `title=…` in `dict(…)`.
-		for (const m of code.matchAll(/__S(\d+)__\s*:\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(lit(m[1]!).value, m[2]!);
-		for (const m of code.matchAll(/[(,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(m[1]!, m[2]!);
-		if (Object.keys(fields).length > 0) payload = fields;
+		for (const m of span.matchAll(/__S(\d+)__\s*:\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(lit(m[1]!).value, m[2]!);
+		if (/^dict\s*\(/.test(span)) {
+			for (const m of span.matchAll(/[(,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(__S\d+__|[A-Za-z_][A-Za-z0-9_]*)/g)) take(m[1]!, m[2]!);
+		}
+	};
+	for (const dump of code.matchAll(/\bjson\.dumps?\s*\(\s*/g)) {
+		dumpAt = dump.index;
+		const start = dump.index + dump[0].length;
+		const literal = objectAt(code, start);
+		if (literal !== null) {
+			readObject(literal);
+			continue;
+		}
+		const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(code.slice(start))?.[0];
+		if (name === undefined) continue;
+		const before = code.slice(0, dump.index);
+		const bound = [...before.matchAll(new RegExp(`\\b${name}\\s*=\\s*(?=\\{|dict\\s*\\()`, "g"))].pop();
+		if (bound) {
+			const object = objectAt(code, bound.index + bound[0].length);
+			if (object !== null) readObject(object);
+		}
+		for (const m of before.matchAll(new RegExp(`\\b${name}\\s*\\[\\s*__S(\\d+)__\\s*\\]\\s*=\\s*(__S\\d+__|[A-Za-z_][A-Za-z0-9_]*)`, "g"))) {
+			take(lit(m[1]!).value, m[2]!);
+		}
 	}
+	const payload = Object.keys(fields).length > 0 ? fields : null;
 
 	const replacements: Array<{ text: string; replaces: string; at: number }> = [];
 	const pair = (a: string, b: string, at: number): void => {
-		const old = Number(a);
-		const now = Number(b);
-		if (used.has(now)) return;
+		const old = literalAt(a, at);
+		const now = literalAt(b, at);
+		if (old === undefined || now === undefined || used.has(now)) return;
 		used.add(old);
 		used.add(now);
 		replacements.push({ text: literals[now]!.value, replaces: literals[old]!.value, at });
 	};
-	for (const m of code.matchAll(/\b(?:replace|rep|sub|swap|edit|patch)\s*\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*[,)]/g)) pair(m[1]!, m[2]!, m.index);
+	for (const m of code.matchAll(new RegExp(`\\b(?:replace|rep|sub|swap|edit|patch)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) pair(m[1]!, m[2]!, m.index);
+	// A list of `(old, new)` pairs fed to `.replace`: a pair is a tuple that
+	// opens a list or follows another item, never the arguments of a call such
+	// as `open(path, "w")`.
 	if (/\.replace\s*\(/.test(code)) {
-		for (const m of code.matchAll(/\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*\)/g)) pair(m[1]!, m[2]!, m.index);
+		for (const m of code.matchAll(/[[(,]\s*\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*\)/g)) pair(`__S${m[1]}__`, `__S${m[2]}__`, m.index);
 	}
 
 	const at = new Map<number, number>();
@@ -150,5 +187,25 @@ export function readPythonScript(src: string): PythonReading {
 	literals.forEach((l, n) => {
 		if (l.triple && !used.has(n)) bodies.push({ text: l.value, at: at.get(n) ?? 0 });
 	});
-	return { payload, replacements, bodies, paths };
+	const readsFile = /\.read(?:_text|lines)?\s*\(/.test(code);
+	return { payload, replacements, bodies, paths, readsFile };
+}
+
+/**
+ * The dict literal or `dict(…)` call that starts at `start` in a script whose
+ * literals are placeholders, through its closing bracket, or null when none
+ * starts there. Placeholders hold no brackets, so counting them is exact.
+ */
+function objectAt(code: string, start: number): string | null {
+	const call = /^dict\s*\(/.exec(code.slice(start));
+	const open = call ? start + call[0].length - 1 : code[start] === "{" ? start : -1;
+	if (open < 0) return null;
+	const closer = code[open] === "{" ? "}" : ")";
+	let depth = 0;
+	for (let i = open; i < code.length; i++) {
+		const ch = code[i]!;
+		if (ch === code[open]) depth++;
+		else if (ch === closer && --depth === 0) return code.slice(start, i + 1);
+	}
+	return null;
 }

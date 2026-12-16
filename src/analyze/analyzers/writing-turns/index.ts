@@ -34,6 +34,7 @@ import type {
 	PromptVersion,
 	SourceRef,
 } from "../../types.js";
+import { Check } from "typebox/value";
 import { computeConfigHash, shortHash } from "../../input-hash.js";
 import { EDGE_KINDS, REF_KINDS } from "../../edge-kinds.js";
 import { DEFAULT_WRITING_TURNS_CONFIG, type WritingTurnsConfig } from "./config.js";
@@ -102,7 +103,11 @@ const corpusOutput: AnalyzerOutput = {
 		// keep the newest one per text.
 		const newest = new Map<string, { created: string; text: WritingText }>();
 		for (const node of await ctx.ownNodes) {
-			const text = JSON.parse(node.content_json) as WritingText;
+			// A unit whose analysis failed leaves an error node, which holds no text.
+			if (node.node_kind === "error") continue;
+			const parsed: unknown = JSON.parse(node.content_json);
+			if (!Check(WritingText, parsed)) continue;
+			const text = parsed;
 			const held = newest.get(text.text_id);
 			if (!held || node.created_at > held.created) newest.set(text.text_id, { created: node.created_at, text });
 		}

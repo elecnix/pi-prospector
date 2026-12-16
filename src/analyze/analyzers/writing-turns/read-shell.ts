@@ -60,6 +60,8 @@ export const ShellWrite = Type.Object({
 	replaces: Type.Union([Type.String(), Type.Null()]),
 	/** A heredoc body, or a literal of a script the heredoc fed to Python. */
 	via: Type.Union([Type.Literal("heredoc"), Type.Literal("script_literal")]),
+	/** Whether the write replaces the whole file, so an earlier write of it is no longer what a reader gets. */
+	overwrites: Type.Boolean(),
 });
 export type ShellWrite = Static<typeof ShellWrite>;
 
@@ -288,7 +290,7 @@ export function readShellCommand(command: string): ShellReading {
 			const kind = kinds[f.name];
 			if (!kind) continue;
 			const value: Value = f.typed && f.word.text.startsWith("@") ? fileValue({ ...f.word, text: f.word.text.slice(1) }) : valueOf(f.word);
-			emitText(kind, f.name, value, stdin, f.name === "title" ? "plain" : "markdown");
+			emitText(kind, f.name, value, stdin, kind.endsWith("_title") ? "plain" : "markdown");
 		}
 		if (input) {
 			emitJson(fileValue(input), stdin, (payload) => {
@@ -448,12 +450,13 @@ export function readShellCommand(command: string): ShellReading {
 			const named = script.paths.filter((p) => p.at < at && !p.path.endsWith(".json")).pop();
 			return named?.path ?? args[0] ?? null;
 		};
-		const write = (key: string | null, text: string, replaces: string | null): void => {
-			if (key !== null) reading.writes.push({ order, key: keyOf(key), text, append: false, replaces, via: "script_literal" });
+		const write = (key: string | null, text: string, replaces: string | null, overwrites: boolean): void => {
+			if (key !== null) reading.writes.push({ order, key: keyOf(key), text, append: false, replaces, via: "script_literal", overwrites });
 		};
-		if (script.payload) write(jsonTarget, JSON.stringify(script.payload), null);
-		for (const r of script.replacements) if (!looksLikeCode(r.text)) write(targetAt(r.at), r.text, r.replaces);
-		for (const b of script.bodies) if (isProseLike(b.text)) write(targetAt(b.at), b.text, null);
+		if (script.payload) write(jsonTarget, JSON.stringify(script.payload), null, true);
+		for (const r of script.replacements) if (!looksLikeCode(r.text)) write(targetAt(r.at), r.text, r.replaces, false);
+		// A script that reads the file and writes a literal into it adds to it.
+		for (const b of script.bodies) if (isProseLike(b.text)) write(targetAt(b.at), b.text, null, !script.readsFile);
 	};
 
 	const handleStatement = (words: readonly ShellWord[]): void => {
@@ -476,7 +479,7 @@ export function readShellCommand(command: string): ShellReading {
 				const targets = stdoutTargets(part);
 				const body = fromHeredoc ? heredocText(fromHeredoc.index) : null;
 				if (body !== null && targets.length > 0) {
-					for (const t of targets) reading.writes.push({ order, key: t.key, text: body, append: t.append, replaces: null, via: "heredoc" });
+					for (const t of targets) reading.writes.push({ order, key: t.key, text: body, append: t.append, replaces: null, via: "heredoc", overwrites: !t.append });
 					stdin = null;
 				} else if (input) {
 					stdin = input;
@@ -489,7 +492,7 @@ export function readShellCommand(command: string): ShellReading {
 			}
 			if (prog === "tee") {
 				const body = input && input.source === "heredoc" ? heredocText(input.index) : null;
-				if (body !== null) for (const t of teeTargets(part)) reading.writes.push({ order, key: t.key, text: body, append: t.append, replaces: null, via: "heredoc" });
+				if (body !== null) for (const t of teeTargets(part)) reading.writes.push({ order, key: t.key, text: body, append: t.append, replaces: null, via: "heredoc", overwrites: !t.append });
 				stdin = input;
 				continue;
 			}

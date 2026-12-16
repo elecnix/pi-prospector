@@ -84,7 +84,9 @@ function decodeEntities(text: string): string {
 			const code = body[1] === "x" || body[1] === "X" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
 			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 		}
-		return NAMED_ENTITIES[body.toLowerCase()] ?? whole;
+		// An own-property check, so a name such as `constructor` is not looked up on Object.prototype.
+		const name = body.toLowerCase();
+		return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name]! : whole;
 	});
 }
 
@@ -168,19 +170,22 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
 export function isProseLike(text: string): boolean {
 	if (parseJsonObject(text) !== null) return false;
 	if (/^\s*#!/.test(text)) return false;
-	if (looksLikeCode(text)) return false;
 	const prose = proseOf(text, "markdown").text;
+	if (looksLikeCode(prose)) return false;
 	const sentences = prose.match(/[A-Za-z][^.!?\n]{24,}[.!?](?=\s|$)/g) ?? [];
 	return sentences.length >= 2;
 }
 
 /** Lines that read as source code: a declaration, a comment marker, or a line that ends in a brace or a semicolon. */
-const CODE_LINE = /^\s*(?:\/\/|\/\*|\*\s|func\s|def\s|class\s|import\s|from\s+\S+\s+import|package\s|return\b|const\s|let\s|var\s|if\s*\(|for\s*\(|resource\s+"|[}\])]+[;,]?\s*$)|[{;]\s*$/;
+const CODE_LINE = /^\s*(?:\/\/|\/\*|func\s|def\s|class\s|import\s|from\s+\S+\s+import|package\s|return\b|const\s|let\s|var\s|if\s*\(|for\s*\(|resource\s+"|[}\])]+[;,]?\s*$)|[{;]\s*$/;
 
 /** Whether most non-blank lines of a text read as source code rather than prose. */
 export function looksLikeCode(text: string): boolean {
 	const lines = text.split("\n").filter((l) => l.trim() !== "");
 	if (lines.length === 0) return false;
-	const code = lines.filter((l) => CODE_LINE.test(l)).length;
+	// A line that opens with `*` is a block comment's body only inside a block
+	// comment; anywhere else it is a Markdown bullet.
+	const blockComment = lines.some((l) => /^\s*\/\*/.test(l));
+	const code = lines.filter((l) => CODE_LINE.test(l) || (blockComment && /^\s*\*(?:\s|\/|$)/.test(l))).length;
 	return code / lines.length >= 0.3;
 }

@@ -407,8 +407,21 @@ export function shellStatements(skeleton: string): ShellWord[][] {
 /** Words that open or close a compound command and run nothing themselves. */
 const KEYWORDS = new Set(["then", "else", "elif", "do", "done", "fi", "if", "while", "until", "for", "{", "}", "!", "esac"]);
 
-/** Programs that run the command after them, with the words each takes first. */
-const WRAPPERS: Readonly<Record<string, number>> = { env: 0, command: 0, exec: 0, nohup: 0, time: 0, sudo: 0, builtin: 0 };
+/**
+ * Programs that run the command after them: the options of each that take a
+ * value as the next word, and how many operands come before the command.
+ */
+const WRAPPERS: Readonly<Record<string, { valued: readonly string[]; operands: number }>> = {
+	env: { valued: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], operands: 0 },
+	sudo: { valued: ["-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"], operands: 0 },
+	timeout: { valued: ["-k", "--kill-after", "-s", "--signal"], operands: 1 },
+	nice: { valued: ["-n", "--adjustment"], operands: 0 },
+	time: { valued: ["-f", "--format", "-o", "--output"], operands: 0 },
+	exec: { valued: ["-a"], operands: 0 },
+	command: { valued: [], operands: 0 },
+	nohup: { valued: [], operands: 0 },
+	builtin: { valued: [], operands: 0 },
+};
 
 /** An assignment word: `NAME=value`. */
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
@@ -433,16 +446,18 @@ export function splitStatement(words: readonly ShellWord[]): { assignments: Arra
 			i++;
 			continue;
 		}
-		if (w.text in WRAPPERS) {
+		if (Object.hasOwn(WRAPPERS, w.text)) {
+			// `env -i`, `sudo -u user`, `timeout -k 5 30`: skip the options, the
+			// value of each option that takes one, and the operands.
+			const wrapper = WRAPPERS[w.text]!;
 			i++;
-			// `env -i`, `sudo -u user` and the like: skip their options too.
-			while (i < words.length && words[i]!.text.startsWith("-")) i++;
-			continue;
-		}
-		if (w.text === "timeout") {
-			i++;
-			while (i < words.length && words[i]!.text.startsWith("-")) i++;
-			i++; // the duration
+			while (i < words.length && words[i]!.text.startsWith("-")) {
+				const option = words[i]!.text;
+				i++;
+				if (option === "--") break;
+				if (wrapper.valued.includes(option)) i++;
+			}
+			i += wrapper.operands;
 			continue;
 		}
 		break;

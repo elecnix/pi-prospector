@@ -107,7 +107,9 @@ const TOOL_SPECS: readonly ToolSpec[] = [
 		audience: "agent",
 		fields: [{ path: "comment", kind: "card_feedback" }, { path: "feedback", kind: "card_feedback" }, { path: "note", kind: "card_feedback" }],
 	},
-	{ tools: ["reply", "post_message", "chat_postmessage", "send_message", "slack_send_message"], server: SLACK, audience: "person", fields: [{ path: "text", kind: "slack_message" }] },
+	// Names only Slack uses need no server; the generic ones do.
+	{ tools: ["slack_send_message", "chat_postmessage"], audience: "person", fields: [{ path: "text", kind: "slack_message" }] },
+	{ tools: ["reply", "post_message", "send_message"], server: SLACK, audience: "person", fields: [{ path: "text", kind: "slack_message" }] },
 	{
 		tools: ["save_issue", "create_issue", "update_issue"],
 		server: LINEAR,

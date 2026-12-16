@@ -7,12 +7,13 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_WRITING_TURNS_CONFIG } from "../../src/analyze/analyzers/writing-turns/config.js";
 import { docRole, findWritingTexts, type WritingText } from "../../src/analyze/analyzers/writing-turns/detect.js";
-import { isProseLike, proseOf } from "../../src/analyze/analyzers/writing-turns/extract.js";
+import { isProseLike, looksLikeCode, proseOf } from "../../src/analyze/analyzers/writing-turns/extract.js";
+import { writingTurnsAnalyzer } from "../../src/analyze/analyzers/writing-turns/index.js";
 import { pythonLiterals, readPythonScript } from "../../src/analyze/analyzers/writing-turns/python.js";
 import { readShellCommand, ghApiKinds } from "../../src/analyze/analyzers/writing-turns/read-shell.js";
 import { shellStatements, splitHeredocs } from "../../src/analyze/analyzers/writing-turns/shell.js";
 import { toolNameParts, toolTexts } from "../../src/analyze/analyzers/writing-turns/tools.js";
-import type { MessageRow } from "../../src/analyze/types.js";
+import type { AnalysisNodeRow, AnalyzerOutputContext, MessageRow } from "../../src/analyze/types.js";
 import { makeMessageRow as row } from "./helpers.js";
 
 let seq = 0;
@@ -130,6 +131,13 @@ describe("readShellCommand: gh", () => {
 		assert.deepEqual(sent(`URL=$(gh pr create --title "docs: explain retries" --fill-verbose)`), [["pr_title", "docs: explain retries"]]);
 	});
 
+	it("skips a wrapper's options and their values to find the program", () => {
+		assert.deepEqual(sent(`sudo -u builder gh pr create --title "fix: retries"`), [["pr_title", "fix: retries"]]);
+		assert.deepEqual(sent(`timeout -k 5 30 gh pr comment 1 --body "Done."`), [["pr_comment", "Done."]]);
+		assert.deepEqual(sent(`env -u PAGER GH_HOST=example.com gh pr comment 1 --body "Done."`), [["pr_comment", "Done."]]);
+		assert.deepEqual(sent(`timeout --signal=KILL 30s git commit -m "fix: retries"`), [["commit_message", "fix: retries"]]);
+	});
+
 	it("reads nothing from a command that only mentions gh", () => {
 		assert.deepEqual(readShellCommand(`grep -n "gh pr create --body x" notes.txt`).texts, []);
 		assert.deepEqual(readShellCommand(`echo 'gh pr comment 1 --body hi'`).texts, []);
@@ -145,6 +153,11 @@ describe("readShellCommand: gh api", () => {
 	it("reads -F body=@file as a consumer, and --input as a JSON payload", () => {
 		const r = readShellCommand(`gh api -X PATCH repos/acme/widgets/issues/3 -F body=@/tmp/issue.md; gh api repos/acme/widgets/pulls/4/reviews --input review.json`);
 		assert.deepEqual(r.consumers.map((c) => [c.key, c.reader.as]), [["/tmp/issue.md", "text"], ["review.json", "json"]]);
+	});
+
+	it("records a title field as plain text whatever the field is called", () => {
+		const r = readShellCommand(`gh api repos/acme/widgets/releases -f tag_name=v1.2.0 -f name="v1.2.0" -f body="Adds retries."`);
+		assert.deepEqual(r.texts.map((t) => [t.kind, t.format]), [["release_title", "plain"], ["release_notes", "markdown"]]);
 	});
 
 	it("maps each endpoint to the kinds its fields carry", () => {
@@ -233,6 +246,11 @@ describe("toolTexts", () => {
 		assert.deepEqual(toolTexts("reply", "mcp__forum", { text: "Done." }), []);
 	});
 
+	it("reads a tool name that only Slack uses under its bare name", () => {
+		assert.deepEqual(toolTexts("slack_send_message", "", { channel: "C1", text: "Done." }).map((x) => x.kind), ["slack_message"]);
+		assert.deepEqual(toolTexts("chat_postmessage", "", { channel: "C1", text: "Done." }).map((x) => x.kind), ["slack_message"]);
+	});
+
 	it("reads questions, plans and agent messages with their audience", () => {
 		assert.deepEqual(toolTexts("askuserquestion", "", { questions: [{ question: "Which?", options: [{ label: "A", description: "Faster." }] }] }).map((x) => x.field), [
 			"questions[0].question",
@@ -253,6 +271,21 @@ describe("proseOf", () => {
 	it("keeps the visible text of an HTML page and drops scripts, styles and pre blocks", () => {
 		const html = "<!doctype html><html><head><style>p{}</style></head><body><h1>Report</h1><p>Two of three runs &amp; one retry.</p><pre>log</pre><script>x()</script></body></html>";
 		assert.deepEqual(proseOf(html, "html"), { text: "Report\n\nTwo of three runs & one retry.", codeBlocksRemoved: 3 });
+	});
+});
+
+describe("isProseLike and looksLikeCode", () => {
+	it("leaves an entity it does not know as written, even one named like an object property", () => {
+		assert.equal(proseOf("<p>A &constructor; B &toString; C &amp; D</p>", "html").text, "A &constructor; B &toString; C & D");
+	});
+
+	it("judges a draft by its prose once its fenced code is out", () => {
+		assert.equal(isProseLike(`${PROSE}\n\n\`\`\`ts\nconst a = 1;\nconst b = 2;\nreturn a;\nconst c = 3;\n\`\`\``), true);
+	});
+
+	it("reads Markdown bullets as prose, and a block comment's star lines as code", () => {
+		assert.equal(looksLikeCode("* The loop stops after three tries.\n* Each try waits longer.\n* A failure is logged."), false);
+		assert.equal(looksLikeCode("/**\n * Retries the call.\n * Waits between tries.\n */\nexport function retry() {\n}"), true);
 	});
 });
 
@@ -303,6 +336,24 @@ describe("findWritingTexts", () => {
 			bash(`mcporter call linear save_issue --args "$(cat /tmp/t.json)"`),
 		);
 		assert.deepEqual(all.map((x) => x.kind), ["ticket_title", "ticket_body"]);
+	});
+
+	it("gives a send to the last full write of its file, and keeps an overwritten draft unsent", () => {
+		const all = texts(
+			exchange("write", { file_path: "/tmp/pr-body.md", content: "First draft of the body. It says the loop retries forever." }),
+			exchange("write", { file_path: "/tmp/pr-body.md", content: PROSE }),
+			bash(`gh pr create --title "fix: retries" --body-file /tmp/pr-body.md`),
+		);
+		assert.deepEqual(all.map((t) => [t.kind, t.consumed_by_call_id !== null]), [["document", false], ["pr_body", true], ["pr_title", false]]);
+	});
+
+	it("sends every passage of a file built by appends and edits", () => {
+		const all = texts(
+			bash(`cat > reply.md <<'EOF'\nFirst part of the reply.\nEOF\ncat >> reply.md <<'EOF'\nSecond part of the reply.\nEOF`),
+			exchange("edit", { file_path: "/work/reply.md", old_string: "First part", new_string: "Opening part" }),
+			bash(`gh pr comment 3 --body-file reply.md`),
+		);
+		assert.deepEqual(all.map((t) => t.kind), ["pr_comment", "pr_comment", "pr_comment"]);
 	});
 
 	it("records a prose file as a document and skips code and data files", () => {
@@ -372,6 +423,27 @@ describe("readPythonScript", () => {
 		]);
 	});
 
+	it("takes pairs only from a list of pairs, never from another call's two arguments", () => {
+		const r = readPythonScript(`s = open("/tmp/body.md").read().replace("Old line.", "New line.")\nopen("/tmp/body.md", "w").write(s)`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => ({ text, replaces })), [{ text: "New line.", replaces: "Old line." }]);
+	});
+
+	it("reads the payload from the object the script dumps, not from another dict", () => {
+		const r = readPythonScript(`import json, sys\ndata = {"title": "Fix retries"}\ndata["description"] = """${PROSE}"""\njson.dump(data, open(sys.argv[1], "w"))\nheaders = {"title": "internal"}`);
+		assert.deepEqual(r.payload, { title: "Fix retries", description: PROSE });
+		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps(dict(title="Fix retries", team="ENG")))\nlog(message="not sent")`).payload, { title: "Fix retries" });
+	});
+
+	it("resolves .replace arguments held in variables, each at the point it is used", () => {
+		const r = readPythonScript(`s = open(p).read()\nold = """Old one."""\nnew = """New one."""\ns = s.replace(old, new, 1)\nold = "Old two."\nnew = "New two."\ns = s.replace(old, new)`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => ({ text, replaces })), [
+			{ text: "New one.", replaces: "Old one." },
+			{ text: "New two.", replaces: "Old two." },
+		]);
+		assert.deepEqual(r.bodies, []);
+		assert.equal(r.readsFile, true);
+	});
+
 	it("lists the path literals the script names", () => {
 		assert.deepEqual(readPythonScript(`p = '/tmp/x/body.md'\nq = "docs/guide.md"\nr = "not a path"`).paths.map((p) => p.path), ["/tmp/x/body.md", "docs/guide.md"]);
 	});
@@ -400,6 +472,15 @@ describe("readShellCommand: Python heredocs", () => {
 		assert.deepEqual(texts(bash(script)), []);
 	});
 
+	it("keeps a draft that a later script edits, and drops one that a script rewrites whole", () => {
+		const draft = exchange("write", { file_path: "/tmp/pr/body.md", content: PROSE });
+		const edit = bash(`python3 - <<'PY'\np = '/tmp/pr/body.md'\ns = open(p).read()\nold = """three attempts"""\nnew = """four attempts"""\nopen(p, "w").write(s.replace(old, new))\nPY`);
+		const rewrite = bash(`python3 - <<'PY'\nopen('/tmp/pr/body.md', 'w').write("""${PROSE} It also logs each attempt.""")\nPY`);
+		const send = bash(`gh pr edit 4 --body-file /tmp/pr/body.md`);
+		assert.deepEqual(texts(draft, edit, send).map((t) => [t.kind, t.via]), [["pr_body", "file_write"], ["pr_body", "script_literal"]]);
+		assert.deepEqual(texts(draft, rewrite, send).map((t) => [t.kind, t.via]), [["document", "file_write"], ["pr_body", "script_literal"]]);
+	});
+
 	it("writes nothing for a script with no prose and no target", () => {
 		assert.deepEqual(texts(bash(`python3 - <<'PY'\nprint(sum(range(10)))\nPY`)), []);
 	});
@@ -419,5 +500,15 @@ describe("isProseLike and docRole", () => {
 		assert.equal(docRole("/home/u/.claude/projects/p/memory/fact.md"), "memory");
 		assert.equal(docRole("$D/body.md"), "scratch");
 		assert.equal(docRole("/repo/notes/today.txt"), "other");
+	});
+});
+
+describe("corpus output", () => {
+	it("skips error nodes and still writes the texts", async () => {
+		const [text] = texts(exchange("card_post", { title: "Ship it?" }));
+		const node = (kind: string, content: unknown): AnalysisNodeRow => ({ node_kind: kind, content_json: JSON.stringify(content), created_at: "2026-10-01T10:00:00.000Z" }) as AnalysisNodeRow;
+		const ctx = { options: {}, ownNodes: Promise.resolve([node("error", { error: "the text left the transcript" }), node("metric", text)]) } as unknown as AnalyzerOutputContext;
+		const [artifact] = await writingTurnsAnalyzer.outputs![0]!.render(ctx);
+		assert.deepEqual(artifact!.content.split("\n").filter(Boolean).map((l) => (JSON.parse(l) as WritingText).text_id), [text!.text_id]);
 	});
 });
