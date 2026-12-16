@@ -589,7 +589,7 @@ Discovery searches these directories in order:
 { "commandPaths": ["~/work/my-commands"] }
 ```
 
-A name that matches a built-in command always runs the built-in command. `prospect help` lists loaded extension commands under "Extension commands", and `prospect help <name>` or `prospect <name> --help` prints the description. A load failure prints its reason beside the listing. Extension commands run only through the standalone `prospect` CLI: pi loads only `src/index.ts`, so they add nothing to pi's startup and never become slash commands. Loader: [`src/commands/command-loader.ts`](./src/commands/command-loader.ts).
+A name that matches a built-in command always runs the built-in command. `prospect help` lists extension command names under "Extension commands", and `prospect help <name>` or `prospect <name> --help` prints the usage line and the module path. Those help paths read directory names only and never load a module, so asking for help in a repository cannot run its code. A module loads when its command runs. Extension commands run only through the standalone `prospect` CLI: pi loads only `src/index.ts`, so they add nothing to pi's startup and never become slash commands. Loader: [`src/commands/command-loader.ts`](./src/commands/command-loader.ts).
 
 ### Recorded request and response bodies (the wire store)
 

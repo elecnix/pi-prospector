@@ -115,7 +115,15 @@ export function discoverCommandNames(paths: string[]): string[] {
 		}
 		entries.sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of entries) {
-			if (!entry.isDirectory() || names.includes(entry.name)) continue;
+			if (names.includes(entry.name)) continue;
+			// Stat the entry so a symlinked command directory is found as well as a plain one.
+			let isDirectory = false;
+			try {
+				isDirectory = fs.statSync(path.join(dir, entry.name)).isDirectory();
+			} catch {
+				isDirectory = false;
+			}
+			if (!isDirectory) continue;
 			if (findExtensionFile([dir], entry.name) !== undefined) names.push(entry.name);
 		}
 	}
@@ -175,6 +183,23 @@ export async function loadCommandExtensions(opts: LoadCommandOptions): Promise<C
 		else if (result.command) commands.push(result.command);
 	}
 	return { commands, errors };
+}
+
+export interface CommandLookup {
+	found: boolean;
+	file?: string;
+	error?: CommandLoadError;
+}
+
+/** Look a command name up without importing its module, so help output executes no code. */
+export function findCommand(name: string, opts: LoadCommandOptions): CommandLookup {
+	const bad = invalidExtensionName(name);
+	if (bad) return { found: false, error: { name, message: `command ${bad}` } };
+	const builtin = new Set((opts.builtinNames ?? []).map((n) => n.toLowerCase()));
+	if (builtin.has(name.toLowerCase())) return { found: false, error: { name, message: `command '${name}' is a built-in command name` } };
+	const file = findExtensionFile(opts.paths, name);
+	if (!file) return { found: false };
+	return { found: true, file };
 }
 
 /** Look one command up by the name typed on the CLI. A name that matches no directory reports `found: false`. */

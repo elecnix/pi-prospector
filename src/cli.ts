@@ -1,7 +1,7 @@
 import { COMMANDS, type ProspectCommand } from "./commands/registry.js";
 import { loadOnce } from "./lazy.js";
 import { getDbPath, loadConfig } from "./config.js";
-import type { CommandDiscovery, CommandLoadResult } from "./commands/command-loader.js";
+import type { CommandLoadResult, CommandLookup } from "./commands/command-loader.js";
 import { MCP_HELP, MCP_SUMMARY } from "./mcp/about.js";
 import { completeWithPiAi, importPiPackage } from "./pi-host.js";
 import type { ExtensionCommandContext, ModelRegistry, PiModel, ResolvedRequestAuth } from "./pi-stubs.js";
@@ -119,10 +119,17 @@ function builtinCliNames(): string[] {
 	return [...BY_NAME.keys(), "help", MCP_COMMAND];
 }
 
-/** Extension commands under the discovery directories; the loader loads only when the CLI needs it. */
-async function discoverExtensions(): Promise<CommandDiscovery> {
-	const { loadCommandExtensions, resolveCommandPaths } = await import("./commands/command-loader.js");
-	return loadCommandExtensions({ paths: resolveCommandPaths({ config: loadConfig() }), builtinNames: builtinCliNames() });
+/** Names of the extension commands under the discovery directories, found without importing any module. */
+async function extensionCommandNames(): Promise<string[]> {
+	const { discoverCommandNames, resolveCommandPaths } = await import("./commands/command-loader.js");
+	const builtin = new Set(builtinCliNames());
+	return discoverCommandNames(resolveCommandPaths({ config: loadConfig() })).filter((name) => !builtin.has(name.toLowerCase()));
+}
+
+/** Find an extension command's file without importing it. */
+async function findExtension(name: string): Promise<CommandLookup> {
+	const { findCommand, resolveCommandPaths } = await import("./commands/command-loader.js");
+	return findCommand(name, { paths: resolveCommandPaths({ config: loadConfig() }), builtinNames: builtinCliNames() });
 }
 
 async function lookupExtension(name: string): Promise<CommandLoadResult> {
@@ -130,12 +137,28 @@ async function lookupExtension(name: string): Promise<CommandLoadResult> {
 	return loadCommandByName(name, { paths: resolveCommandPaths({ config: loadConfig() }), builtinNames: builtinCliNames() });
 }
 
+/** Usage line for an extension command, printed without loading the module. */
+async function printExtensionHelp(name: string): Promise<number> {
+	const found = await findExtension(name);
+	if (found.error) {
+		console.error(`prospect ${name}: ${found.error.message}`);
+		return 1;
+	}
+	if (!found.found) {
+		console.error(`Unknown command: ${name}\n\n${await usage()}`);
+		return 2;
+	}
+	console.log(`Usage: prospect ${name} [args]\n\nAn extension command from ${found.file}.`);
+	return 0;
+}
+
 /**
  * Run a command name that is not built in: look it up under the command-extension
  * discovery directories and run it with the store context. An extension command
- * skips the built-in telemetry ask and send.
+ * skips the built-in telemetry ask and send, and its --help path never loads the module.
  */
 async function runExtensionCommand(name: string, args: string, rest: string[]): Promise<number> {
+	if (rest.includes("--help") || rest.includes("-h")) return printExtensionHelp(name);
 	const result = await lookupExtension(name);
 	if (result.error) {
 		console.error(`prospect ${name}: ${result.error.message}`);
@@ -146,10 +169,6 @@ async function runExtensionCommand(name: string, args: string, rest: string[]): 
 		return 2;
 	}
 	const extension = result.command;
-	if (rest.includes("--help") || rest.includes("-h")) {
-		console.log(`Usage: prospect ${name} [args]\n\n${extension.description}`);
-		return 0;
-	}
 	const { createCommandContext } = await import("./commands/command-loader.js");
 	let failed = false;
 	const ctx = createCommandContext({
@@ -179,17 +198,7 @@ async function printCommandHelp(name: string): Promise<number> {
 		console.log(`Usage: prospect ${name.toLowerCase()} [args]\n\n${command.description}`);
 		return 0;
 	}
-	const result = await lookupExtension(name);
-	if (result.error) {
-		console.error(`prospect ${name}: ${result.error.message}`);
-		return 1;
-	}
-	if (result.command) {
-		console.log(`Usage: prospect ${name} [args]\n\n${result.command.description}`);
-		return 0;
-	}
-	console.error(`Unknown command: ${name}\n\n${await usage()}`);
-	return 2;
+	return printExtensionHelp(name);
 }
 
 async function usage(): Promise<string> {
@@ -197,12 +206,10 @@ async function usage(): Promise<string> {
 		...[...BY_NAME].map(([name, command]): [string, string] => [name, firstSentence(command.description)]),
 		[MCP_COMMAND, firstSentence(MCP_SUMMARY)],
 	];
-	const extensions = await discoverExtensions();
-	const extensionRows = extensions.commands.map((command): [string, string] => [command.name, firstSentence(command.description)]);
-	for (const error of extensions.errors) console.error(`prospect: command extension '${error.name}' failed to load: ${error.message}`);
-	const width = Math.max(...rows.map(([name]) => name.length), ...extensionRows.map(([name]) => name.length));
+	const extensionNames = await extensionCommandNames();
+	const width = Math.max(...rows.map(([name]) => name.length), ...extensionNames.map((name) => name.length));
 	const lines = rows.map(([name, summary]) => `  ${name.padEnd(width)}  ${summary}`);
-	const extensionLines = extensionRows.map(([name, summary]) => `  ${name.padEnd(width)}  ${summary}`);
+	const extensionLines = extensionNames.map((name) => `  ${name.padEnd(width)}  (extension command)`);
 	return [
 		"Usage: prospect <command> [args]",
 		"",

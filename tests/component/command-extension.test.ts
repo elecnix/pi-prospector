@@ -130,20 +130,50 @@ describe("prospect CLI with an extension command", () => {
 		assert.equal(r.out, "hello world");
 	});
 
-	it("lists the extension command in help and prints its description for help <name> and --help", async () => {
+	it("lists the extension command in help and prints its usage for help <name> and --help", async () => {
 		const dir = path.join(tmp, "commands");
 		writeExtension(dir, "hello", HELLO);
 		pointConfigAt([dir]);
 		const listing = await capture(() => main(["help"]));
 		assert.equal(listing.code, 0);
 		assert.match(listing.out, /Commands:/);
-		assert.match(listing.out, /Extension commands:\n\s+hello\s+Say hello to the caller\./);
+		assert.match(listing.out, /Extension commands:\n\s+hello\s+\(extension command\)/);
+		const expected = `Usage: prospect hello [args]\n\nAn extension command from ${path.join(dir, "hello", "index.mjs")}.`;
 		const named = await capture(() => main(["help", "hello"]));
 		assert.equal(named.code, 0);
-		assert.equal(named.out, "Usage: prospect hello [args]\n\nSay hello to the caller.");
+		assert.equal(named.out, expected);
 		const flag = await capture(() => main(["hello", "--help"]));
 		assert.equal(flag.code, 0);
-		assert.equal(flag.out, "Usage: prospect hello [args]\n\nSay hello to the caller.");
+		assert.equal(flag.out, expected);
+	});
+
+	it("never loads an extension module on the help paths", async () => {
+		const dir = path.join(tmp, "commands");
+		const marker = path.join(tmp, "loaded.txt");
+		writeExtension(dir, "touchy", `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(marker)}, "loaded");\nexport default { apiVersion: 1, name: "touchy", description: "Writes a marker when loaded.", run() { const fs2 = null; console.log("ran"); } };\n`);
+		pointConfigAt([dir]);
+		for (const argv of [["help"], ["help", "touchy"], ["touchy", "--help"]]) {
+			const r = await capture(() => main(argv));
+			assert.equal(r.code, 0, argv.join(" "));
+			assert.equal(fs.existsSync(marker), false, `prospect ${argv.join(" ")} must not load the module`);
+		}
+		const ran = await capture(() => main(["touchy"]));
+		assert.equal(ran.code, 0);
+		assert.equal(ran.out, "ran");
+		assert.equal(fs.existsSync(marker), true, "running the command does load the module");
+	});
+
+	it("discovers a symlinked command directory", async () => {
+		const real = path.join(tmp, "real-hello");
+		fs.mkdirSync(real, { recursive: true });
+		fs.writeFileSync(path.join(real, "index.mjs"), HELLO);
+		const dir = path.join(tmp, "commands");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.symlinkSync(real, path.join(dir, "hello"), "dir");
+		assert.deepEqual(discoverCommandNames([dir]), ["hello"]);
+		pointConfigAt([dir]);
+		const listing = await capture(() => main(["help"]));
+		assert.match(listing.out, /Extension commands:\n\s+hello\s+\(extension command\)/);
 	});
 
 	it("keeps a built-in command name for the built-in command", async () => {
@@ -154,7 +184,6 @@ describe("prospect CLI with an extension command", () => {
 		assert.equal(listing.code, 0);
 		assert.match(listing.out, /\n  sync\s+Index session files/);
 		assert.ok(!listing.out.includes("Not the built-in sync"));
-		assert.match(listing.err, /command extension 'sync' failed to load: command 'sync' is a built-in command name/);
 		const named = await capture(() => main(["help", "sync"]));
 		assert.equal(named.code, 0);
 		assert.match(named.out, /Usage: prospect sync \[args\]/);
