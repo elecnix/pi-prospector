@@ -99,6 +99,20 @@ function twinIndexes(config: ProspectorConfig): { paths: string[]; error?: strin
 	return { paths: list, error };
 }
 
+/**
+ * The tag of the loaded source that `name` names, a custom source included, so a source
+ * can sync into a database of its own. The exact tag wins, then the one tag equal to it in
+ * any letter case, so `--source Claude` still names `claude`. An unknown name throws, so a
+ * typo fails loudly.
+ */
+function sourceTag(adapters: readonly SessionSourceAdapter[], name: string): string {
+	const tags = [...new Set(adapters.map((a) => a.source))];
+	if (tags.includes(name)) return name;
+	const folded = tags.filter((t) => t.toLowerCase() === name.toLowerCase());
+	if (folded.length === 1) return folded[0]!;
+	throw new Error(`unknown source '${name}' (use ${tags.join(", ")})`);
+}
+
 /** A config value that must be an array of strings: the strings, or `error` and none. */
 function stringList(raw: unknown, error: string): { list: string[]; error?: string } {
 	if (raw === undefined) return { list: [] };
@@ -124,11 +138,7 @@ export async function runProspectSync(db: AsyncDatabase, opts?: { project?: stri
 	// the UI sees what the other computer pushed without anyone remembering the script.
 	const hook = await runSyncHook(config);
 	const { adapters, errors } = await buildSourceAdapters(config);
-	// A source name is any loaded source's tag, a custom one included, so a source can
-	// sync into a database of its own. An unknown name throws, so a typo fails loudly.
-	if (opts?.source !== undefined && !adapters.some((a) => a.source === opts.source)) {
-		throw new Error(`unknown source '${opts.source}' (use ${[...new Set(adapters.map((a) => a.source))].join(", ")})`);
-	}
+	const source = opts?.source === undefined ? undefined : sourceTag(adapters, opts.source);
 	// A source that reads local evidence (dedup against this very index)
 	// declares a writable `db` field and gets the sync's own handle. The field
 	// is optional: sources without it never see the database.
@@ -137,7 +147,7 @@ export async function runProspectSync(db: AsyncDatabase, opts?: { project?: stri
 	}
 	const twins = twinIndexes(config);
 	if (twins.error) errors.push(twins.error);
-	const result = await runSync(db, adapters, { ...opts, twinIndexes: twins.paths });
+	const result = await runSync(db, adapters, { ...opts, source, twinIndexes: twins.paths });
 	// A source that failed to load is a sync error like any other, but it
 	// produces no session rows, so surface it even when every adapter ran.
 	result.errors.push(...errors);
@@ -224,8 +234,8 @@ function parseSyncArgs(raw: string): SyncArgs {
 		else if (p === "--reread") result.reread = true;
 		else if (p === "--verbose") result.verbose = true;
 		else if (p === "--source" && parts[i + 1]) {
-			// Any loaded source's tag; runProspectSync throws on an unknown one, so a typo fails loudly.
-			result.source = parts[++i]!.trim().toLowerCase();
+			// Any loaded source's tag; runProspectSync resolves it and throws on an unknown one.
+			result.source = parts[++i]!.trim();
 		}
 	}
 	return result;

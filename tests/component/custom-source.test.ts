@@ -369,6 +369,14 @@ describe("runProspectSync with a source named", () => {
 		});
 	});
 
+	it("selects a custom tag that has capitals by that tag, and by the same tag in any letter case", async () => {
+		const dir = writeSource("cased/echo", "EchoCased");
+		await withConfig({ sources: ["echo"], sourcePaths: [path.dirname(dir)] }, async (db) => {
+			assert.deepEqual(Object.keys((await runProspectSync(db, { source: "EchoCased" })).bySource), ["EchoCased"]);
+			assert.deepEqual(Object.keys((await runProspectSync(db, { source: "echocased", reread: true })).bySource), ["EchoCased"]);
+		});
+	});
+
 	it("refuses a name that no loaded source has, so a typo fails loudly", async () => {
 		await withConfig({}, async (db) => {
 			await assert.rejects(() => runProspectSync(db, { source: "ecno" }), /unknown source 'ecno'/);

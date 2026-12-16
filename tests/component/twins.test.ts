@@ -217,6 +217,14 @@ describe("runSync with a secondary source", () => {
 		assert.equal(await twinRow(t.db, "G3"), undefined);
 	});
 
+	it("drops a stored copy on a run that reads only the primary source", async () => {
+		await sync(t.db, [gateway([G1])]);
+		assert.equal(await count(t.db, "SELECT count(*) AS n FROM messages WHERE session_id = 'G1'"), 6);
+		await sync(t.db, [local([L1]), gateway([G1])], { source: "local" });
+		assert.equal(await count(t.db, "SELECT count(*) AS n FROM messages WHERE session_id = 'G1'"), 0);
+		assert.equal((await twinRow(t.db, "G1"))?.twin_session_id, "L1");
+	});
+
 	it("never links two sessions of a primary source", async () => {
 		const fork: Spec = { id: "L2", calls: [CALL(1), CALL(9)] };
 		await sync(t.db, [local([L1, fork])]);
@@ -282,6 +290,22 @@ describe("runSync with a twin index", () => {
 
 		const again = await sync(t.db, [gateway([G1])], { twinIndexes: [index] });
 		assert.equal(again.sessionsSkipped, 1);
+	});
+
+	it("drops a copy stored while its twin index could not be read, once the index is back", async () => {
+		const index = await primaryIndex([L1]);
+		// A run that reads the index sweeps every message it holds.
+		await sync(t.db, [gateway([])], { twinIndexes: [index] });
+		const away = `${index}.away`;
+		fs.renameSync(index, away);
+		const missing = await runSync(t.db, [gateway([G1])], { twinIndexes: [index] });
+		assert.match(missing.errors[0] ?? "", /does not exist/);
+		assert.equal(await count(t.db, "SELECT count(*) AS n FROM messages WHERE session_id = 'G1'"), 6);
+
+		fs.renameSync(away, index);
+		await sync(t.db, [gateway([G1])], { twinIndexes: [index] });
+		assert.equal(await count(t.db, "SELECT count(*) AS n FROM messages WHERE session_id = 'G1'"), 0);
+		assert.deepEqual({ ...(await twinRow(t.db, "G1")) }, { twin_session_id: "L1", twin_index: index, state: "linked" });
 	});
 
 	it("reports a twin index it cannot use and stores the session in full", async () => {

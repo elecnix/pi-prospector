@@ -49,39 +49,44 @@ export type SweepOutcome = "dropped" | "kept";
 export class Twins {
 	private constructor(
 		private readonly db: AsyncDatabase,
-		/** The source tags of the secondary sources in this run. */
+		/** The source tags of the loaded secondary sources. */
 		readonly secondary: readonly string[],
 		private readonly corpora: readonly Corpus[],
 	) {}
 
 	/**
-	 * The twin finder for a run, or undefined when no adapter of the run is secondary.
+	 * The twin finder for a run, or undefined when no loaded adapter is secondary.
 	 * A twin index that is missing or has no twin keys is reported in `errors` and
-	 * left out: the sessions it would have matched are stored in full, and the sweep
-	 * drops them once the index can be read.
+	 * left out: the sessions it would have matched are stored in full. Its sweep mark
+	 * goes back to the start, because the twins of those sessions may sit in rows an
+	 * earlier sweep already passed, so the sweep drops them once the index can be read.
 	 */
 	static async open(db: AsyncDatabase, adapters: readonly SessionSourceAdapter[], indexes: readonly string[], errors: string[]): Promise<Twins | undefined> {
 		const secondary = [...new Set(adapters.filter((a) => a.secondary === true).map((a) => a.source))];
 		if (secondary.length === 0) return undefined;
 		const corpora: Corpus[] = [{ name: "", db }];
+		const unusable = async (file: string, error: string): Promise<void> => {
+			errors.push(error);
+			await setSweep(db, file, 0);
+		};
 		for (const raw of indexes) {
 			const file = raw.replace(/^~(?=$|\/)/, os.homedir());
 			if (!fs.existsSync(file)) {
-				errors.push(`twin index ${file} does not exist, so no session was checked against it`);
+				await unusable(file, `twin index ${file} does not exist, so no session was checked against it`);
 				continue;
 			}
 			let other: AsyncDatabase | undefined;
 			try {
 				other = openAsyncDatabase(file, { readonly: true });
 				if (!(await hasTwinKeys(other))) {
-					errors.push(`twin index ${file} has no twin keys, so no session was checked against it; open it once with this version to build them`);
 					await other.close();
+					await unusable(file, `twin index ${file} has no twin keys, so no session was checked against it; open it once with this version to build them`);
 					continue;
 				}
 				corpora.push({ name: file, db: other });
 			} catch (err) {
-				errors.push(`twin index ${file} could not be read: ${err instanceof Error ? err.message : String(err)}`);
 				await other?.close().catch(() => undefined);
+				await unusable(file, `twin index ${file} could not be read: ${err instanceof Error ? err.message : String(err)}`);
 			}
 		}
 		return new Twins(db, secondary, corpora);
