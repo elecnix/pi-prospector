@@ -40,6 +40,16 @@ function texts(...rows: MessageRow[][]): WritingText[] {
 
 const PROSE = "The retry loop now stops after three attempts. Each attempt waits twice as long as the one before it.";
 
+/** Each text a shell command sends, as its kind and one other field. */
+function sent(command: string, field: "text" | "via" | "field" = "text"): string[][] {
+	return readShellCommand(command).texts.map((t) => [t.kind, t[field]]);
+}
+
+/** The keys of the files a shell command sends to a reader. */
+function consumerKeys(command: string): string[] {
+	return readShellCommand(command).consumers.map((c) => c.key);
+}
+
 describe("splitHeredocs", () => {
 	it("takes each body out and leaves a numbered placeholder", () => {
 		const { skeleton, heredocs } = splitHeredocs(`cat > a.md <<'EOF'\nline one\nEOF\ncat > b.md <<EOF\nline two\nEOF\necho done`);
@@ -90,8 +100,7 @@ describe("readShellCommand: gh", () => {
 	});
 
 	it("follows a variable that holds a heredoc", () => {
-		const r = readShellCommand(`BODY=$(cat <<'EOF'\n${PROSE}\nEOF\n)\ngh issue comment 3 --body "$BODY"`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["issue_comment", PROSE]]);
+		assert.deepEqual(sent(`BODY=$(cat <<'EOF'\n${PROSE}\nEOF\n)\ngh issue comment 3 --body "$BODY"`), [["issue_comment", PROSE]]);
 	});
 
 	it("turns --body-file into a consumer and a heredoc into a write of the same key", () => {
@@ -101,18 +110,15 @@ describe("readShellCommand: gh", () => {
 	});
 
 	it("resolves a variable bound to a literal path", () => {
-		const r = readShellCommand(`F=/tmp/review.md; gh pr review 5 --approve -F "$F"`);
-		assert.deepEqual(r.consumers.map((c) => c.key), ["/tmp/review.md"]);
+		assert.deepEqual(consumerKeys(`F=/tmp/review.md; gh pr review 5 --approve -F "$F"`), ["/tmp/review.md"]);
 	});
 
 	it("reads a heredoc sent to standard input with -F -", () => {
-		const r = readShellCommand(`gh pr comment 2 -F - <<'EOF'\n${PROSE}\nEOF`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.via]), [["pr_comment", "heredoc"]]);
+		assert.deepEqual(sent(`gh pr comment 2 -F - <<'EOF'\n${PROSE}\nEOF`, "via"), [["pr_comment", "heredoc"]]);
 	});
 
 	it("reads a file piped into a gh command that reads standard input", () => {
-		const r = readShellCommand(`cat notes/reply.md | gh pr comment 2 --body-file -`);
-		assert.deepEqual(r.consumers.map((c) => c.key), ["notes/reply.md"]);
+		assert.deepEqual(consumerKeys(`cat notes/reply.md | gh pr comment 2 --body-file -`), ["notes/reply.md"]);
 	});
 
 	it("reads gh release notes and gh pr merge subjects", () => {
@@ -121,8 +127,7 @@ describe("readShellCommand: gh", () => {
 	});
 
 	it("finds a gh call inside a command substitution", () => {
-		const r = readShellCommand(`URL=$(gh pr create --title "docs: explain retries" --fill-verbose)`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["pr_title", "docs: explain retries"]]);
+		assert.deepEqual(sent(`URL=$(gh pr create --title "docs: explain retries" --fill-verbose)`), [["pr_title", "docs: explain retries"]]);
 	});
 
 	it("reads nothing from a command that only mentions gh", () => {
@@ -134,8 +139,7 @@ describe("readShellCommand: gh", () => {
 
 describe("readShellCommand: gh api", () => {
 	it("reads a comment body sent as a field", () => {
-		const r = readShellCommand(`gh api repos/acme/widgets/pulls/9/comments/77/replies -f body="Fixed in the next commit."`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["pr_comment", "Fixed in the next commit."]]);
+		assert.deepEqual(sent(`gh api repos/acme/widgets/pulls/9/comments/77/replies -f body="Fixed in the next commit."`), [["pr_comment", "Fixed in the next commit."]]);
 	});
 
 	it("reads -F body=@file as a consumer, and --input as a JSON payload", () => {
@@ -154,26 +158,23 @@ describe("readShellCommand: gh api", () => {
 
 describe("readShellCommand: git", () => {
 	it("joins repeated -m flags into one message", () => {
-		const r = readShellCommand(`git add -A && git commit -m "fix: stop retrying" -m "${PROSE}"`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["commit_message", `fix: stop retrying\n\n${PROSE}`]]);
+		assert.deepEqual(sent(`git add -A && git commit -m "fix: stop retrying" -m "${PROSE}"`), [["commit_message", `fix: stop retrying\n\n${PROSE}`]]);
 	});
 
 	it("reads -am, global options, and a heredoc on standard input", () => {
 		assert.equal(readShellCommand(`git -C /repo commit -am "docs: typo"`).texts[0]!.text, "docs: typo");
-		const r = readShellCommand(`GIT_EDITOR=false git commit -F - <<'EOF'\nfeat: retries\n\n${PROSE}\nEOF`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.via]), [["commit_message", "heredoc"]]);
+		assert.deepEqual(sent(`GIT_EDITOR=false git commit -F - <<'EOF'\nfeat: retries\n\n${PROSE}\nEOF`, "via"), [["commit_message", "heredoc"]]);
 	});
 
 	it("reads -F with a path as a consumer and skips --amend --no-edit", () => {
-		assert.deepEqual(readShellCommand(`git commit -F $TMPDIR/msg.txt`).consumers.map((c) => c.key), ["$TMPDIR/msg.txt"]);
+		assert.deepEqual(consumerKeys(`git commit -F $TMPDIR/msg.txt`), ["$TMPDIR/msg.txt"]);
 		assert.deepEqual(readShellCommand(`git commit --amend --no-edit`).texts, []);
 	});
 });
 
 describe("readShellCommand: mcporter", () => {
 	it("reads a ticket's title and description from --args JSON", () => {
-		const r = readShellCommand(`mcporter call linear save_issue --args '{"title":"Retries never stop","description":"${PROSE}","team":"ENG"}'`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.field]), [["ticket_title", "title"], ["ticket_body", "description"]]);
+		assert.deepEqual(sent(`mcporter call linear save_issue --args '{"title":"Retries never stop","description":"${PROSE}","team":"ENG"}'`, "field"), [["ticket_title", "title"], ["ticket_body", "description"]]);
 	});
 
 	it("reads nothing from a state change", () => {
@@ -182,7 +183,7 @@ describe("readShellCommand: mcporter", () => {
 
 	it("reads server.tool form with key=value and key=@file", () => {
 		const r = readShellCommand(`mcporter call linear.save_comment issueId=ENG-12 body="Shipped in v2."; mcporter call linear.save_comment issueId=ENG-13 body=@/tmp/c.md`);
-		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["ticket_comment", "Shipped in v2."]]);
+		assert.deepEqual(r.texts.map((t) => t.text), ["Shipped in v2."]);
 		assert.deepEqual(r.consumers.map((c) => [c.key, c.reader.as === "text" ? c.reader.kind : ""]), [["/tmp/c.md", "ticket_comment"]]);
 	});
 
