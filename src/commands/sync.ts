@@ -4,13 +4,11 @@ import { openAsyncDatabase } from "../db/async-db.js";
 import type { AsyncDatabase } from "../db/async-db.js";
 import { migrate } from "../db/schema.js";
 import { runSync, type FileEvent } from "../sync/index.js";
-import type { SyncResult } from "../types.js";
+import type { SourceSyncSummary, SyncResult } from "../types.js";
 import { sortSourceAdapters } from "../sync/adapter.js";
 import type { SessionSourceAdapter } from "../sync/adapter.js";
-import { parseHarnessSource } from "../harness.js";
 import { discoverSourceNames, loadCustomSources, resolveSourcePaths } from "../sync/source-loader.js";
 import { loadConfig, getDbPath } from "../config.js";
-import type { HarnessSource } from "../harness.js";
 import type { ProspectorConfig, RootConfig } from "../types.js";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -91,28 +89,65 @@ export async function buildSourceAdapters(config: ProspectorConfig = loadConfig(
  * reports the message like any other load failure.
  */
 function sourceNames(config: ProspectorConfig): { names: string[]; error?: string } {
-	const raw: unknown = config.sources;
-	if (raw === undefined) return { names: [] };
-	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) {
-		return { names: [], error: "config 'sources' must be an array of source names" };
-	}
-	return { names: raw as string[] };
+	const { list, error } = stringList(config.sources, "config 'sources' must be an array of source names");
+	return { names: list, error };
+}
+
+/** The twin indexes config `twinIndexes` names, or the reason it names none; checked like `sources`. */
+function twinIndexes(config: ProspectorConfig): { paths: string[]; error?: string } {
+	const { list, error } = stringList(config.twinIndexes, "config 'twinIndexes' must be an array of database paths");
+	return { paths: list, error };
+}
+
+/**
+ * The tag of the loaded source that `name` names, a custom source included, so a source
+ * can sync into a database of its own. The exact tag wins, then the one tag equal to it in
+ * any letter case, so `--source Claude` still names `claude`. An unknown name throws, so a
+ * typo fails loudly.
+ */
+function sourceTag(adapters: readonly SessionSourceAdapter[], name: string): string {
+	const tags = [...new Set(adapters.map((a) => a.source))];
+	if (tags.includes(name)) return name;
+	const folded = tags.filter((t) => t.toLowerCase() === name.toLowerCase());
+	if (folded.length === 1) return folded[0]!;
+	throw new Error(`unknown source '${name}' (use ${tags.join(", ")})`);
+}
+
+/** A config value that must be an array of strings: the strings, or `error` and none. */
+function stringList(raw: unknown, error: string): { list: string[]; error?: string } {
+	if (raw === undefined) return { list: [] };
+	if (!Array.isArray(raw) || raw.some((s) => typeof s !== "string")) return { list: [], error };
+	return { list: raw as string[] };
+}
+
+/** The wire and twin counts of a source's summary, for the sources that have any. */
+function wireAndTwins(sum: SourceSyncSummary): string {
+	const parts = [
+		sum.wireAdded > 0 && `${sum.wireAdded} wire records added${sum.wireStoredWhole > 0 ? ` (${sum.wireStoredWhole} stored whole)` : ""}`,
+		sum.twinsLinked > 0 && `${sum.twinsLinked} sessions linked to their twin`,
+		sum.twinCopiesDropped > 0 && `${sum.twinCopiesDropped} copies dropped for their twin`,
+		sum.twinCopiesKept > 0 && `${sum.twinCopiesKept} copies with a twin kept for their analysis`,
+	].filter(Boolean);
+	return parts.length > 0 ? `, ${parts.join(", ")}` : "";
 }
 
 /** Sync the built-in adapters plus any custom sources config `sources` names, surfacing load errors in the result. */
-export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: HarnessSource; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
+export async function runProspectSync(db: AsyncDatabase, opts?: { project?: string; source?: string; reread?: boolean; onFile?: (event: FileEvent) => void }): Promise<SyncResult> {
 	const config = loadConfig();
 	// A machine whose sessions arrive by git runs its refresh here, so a sync started from
 	// the UI sees what the other computer pushed without anyone remembering the script.
 	const hook = await runSyncHook(config);
 	const { adapters, errors } = await buildSourceAdapters(config);
+	const source = opts?.source === undefined ? undefined : sourceTag(adapters, opts.source);
 	// A source that reads local evidence (dedup against this very index)
 	// declares a writable `db` field and gets the sync's own handle. The field
 	// is optional: sources without it never see the database.
 	for (const a of adapters) {
 		if ("db" in a) (a as { db: unknown }).db = db;
 	}
-	const result = await runSync(db, adapters, opts);
+	const twins = twinIndexes(config);
+	if (twins.error) errors.push(twins.error);
+	const result = await runSync(db, adapters, { ...opts, source, twinIndexes: twins.paths });
 	// A source that failed to load is a sync error like any other, but it
 	// produces no session rows, so surface it even when every adapter ran.
 	result.errors.push(...errors);
@@ -162,7 +197,7 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 		for (const [source, sum] of Object.entries(result.bySource).sort(([a], [b]) => a.localeCompare(b))) {
 			const errors = Object.entries(sum.errors).map(([cls, n]) => `${cls} ${n}`).join(", ");
 			lines.push(
-				`  ${source}: ${sum.visited} files visited, ${sum.sessionsAdded} sessions added, ${sum.messagesAdded} messages added, ${sum.sessionFieldsChanged} session rows changed, ${sum.extrasAdded} extras and ${sum.eventsAdded} events added, ${sum.rebuiltSkipped} rebuilt files skipped${errors ? `, errors: ${errors}` : ""}`,
+				`  ${source}: ${sum.visited} files visited, ${sum.sessionsAdded} sessions added, ${sum.messagesAdded} messages added, ${sum.sessionFieldsChanged} session rows changed, ${sum.extrasAdded} extras and ${sum.eventsAdded} events added, ${sum.rebuiltSkipped} rebuilt files skipped${wireAndTwins(sum)}${errors ? `, errors: ${errors}` : ""}`,
 			);
 		}
 		if (result.hook) {
@@ -185,7 +220,7 @@ export async function prospectSync(rawArgs: string, ctx: ExtensionCommandContext
 
 interface SyncArgs {
 	project?: string;
-	source?: HarnessSource;
+	source?: string;
 	reread?: boolean;
 	verbose?: boolean;
 }
@@ -199,8 +234,8 @@ function parseSyncArgs(raw: string): SyncArgs {
 		else if (p === "--reread") result.reread = true;
 		else if (p === "--verbose") result.verbose = true;
 		else if (p === "--source" && parts[i + 1]) {
-			// Unknown values throw (parseHarnessSource), so a typo fails loudly.
-			result.source = parseHarnessSource(parts[++i]!);
+			// Any loaded source's tag; runProspectSync resolves it and throws on an unknown one.
+			result.source = parts[++i]!.trim();
 		}
 	}
 	return result;

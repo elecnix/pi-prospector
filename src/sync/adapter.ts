@@ -75,6 +75,14 @@ export interface SessionSourceAdapter {
 	 * priority than 50.
 	 */
 	readonly priority?: number;
+	/**
+	 * True for a source that records sessions a primary source may also hold, such as a
+	 * gateway that logs the requests of a local harness. A session it reads that shares a
+	 * distinctive id (a tool-call id, a provider message id) with a session of a primary
+	 * source, in this index or a configured twin index, is stored as a link to that twin
+	 * plus its wire records, not as a second copy. See `src/sync/twins.ts`.
+	 */
+	readonly secondary?: boolean;
 
 	/**
 	 * Whether sync loads this source without config `sources` naming it.

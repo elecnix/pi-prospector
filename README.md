@@ -457,7 +457,7 @@ Loader and discovery: [`src/analyze/loader.ts`](./src/analyze/loader.ts) · opti
 
 ## Commands
 
-### `/prospect-sync [--project NAME] [--source pi|claude|codex|opencode|cline]`
+### `/prospect-sync [--project NAME] [--source NAME]`
 
 Index session files into the database. No LLM is called. Fast and cheap.
 
@@ -473,7 +473,7 @@ A Claude Code, Pi or Pi subagent file is imported in batches (5,000 lines or 16 
 Run it as often as you like. It's idempotent and incremental.
 
 - `--project NAME` — scope the sync to one **project** (derived from the session directory name). On a fresh install with hundreds of sessions across many repos, this is the escape hatch that syncs only the project you care about instead of paying for every session on disk.
-- `--source pi|claude|codex|opencode|cline` — restrict the sync to one coding harness.
+- `--source NAME` — restrict the sync to one source: a coding harness (`pi`, `claude`, `codex`, `opencode`, `cline`) or a custom source that config `sources` loads. An unknown name fails the sync.
 - `--verbose` — log every file as it starts and finishes. Files over 64 MB are always logged, so a long run names the file it is reading.
 - `--reread` — read every file again (a file too large for one string is read as a stream of lines, and a file with one line past 256 million characters is skipped as a `line-too-large` error; the summary lists, per source, files visited (examined, whether or not they failed), messages added, session rows changed, extras and events added, rebuilt files skipped and errors by class), including ones already indexed. A session synced before the extras tables existed gains its extras and events this way. Messages already stored keep their rows, so nothing else changes. An unchanged file is otherwise skipped, so a plain sync never backfills.
 
@@ -542,7 +542,25 @@ prospect wire get <id> --out body.json    # one body's recorded bytes
 prospect wire verify --since 2026-01-01   # rebuild every body and check it against its SHA-256
 ```
 
-To keep recorded bodies out of the main index, run that source against a database of its own with `PROSPECTOR_DB_PATH`, or with `dbPath` in the config file that `PROSPECTOR_CONFIG` points to. You can then sync and analyse its sessions independently.
+To keep recorded bodies out of the main index, run that source against a database of its own with `PROSPECTOR_DB_PATH`, or with `dbPath` in the config file that `PROSPECTOR_CONFIG` points to, and sync it with `--source` and its name, so that no other source writes to that database. You can then sync and analyse its sessions independently.
+
+### Sessions that two sources recorded (twins)
+
+A gateway that logs requests and a harness that keeps a transcript both record each conversation, so it lands twice. To keep one copy, the gateway's source sets `secondary: true` on its adapter. Sync checks each session it reads against the primary sessions, using the tool-call ids and provider message ids that both records contain. Only ids of 16 or more characters count, because a provider may hand out a short id such as `call_1` to every session.
+
+Sync stores a session with a twin as a link to it in `session_twins`, beside its wire records. The link records the cursor at which sync reads its file.
+
+When the copy arrives first, sync stores it in full and drops it on the first sync after its twin arrives. A copy that analysis output refers to stays, because sync never removes analysis output. That copy goes on the first sync that runs after the output no longer exists. The sync summary counts each case.
+
+The primary sessions can sit in another database. Name that database in `twinIndexes`, and sync opens it read-only:
+
+```json
+{ "dbPath": "~/.pi/agent/gateway.db", "sources": ["gateway"], "twinIndexes": ["~/.pi/agent/prospector.db"] }
+```
+
+With that config, `prospect sync --source gateway` writes the gateway's sessions to their own database and checks each one against the main index.
+
+A twin index needs the twin key table, which every database this version opens has. Sync reports an index without that table, and until the index has it, stores in full the sessions it would have matched.
 
 ### `/prospect-analyze [--revise <reasons>] [--revise-where key=value] [--source pi|claude|codex|opencode|cline] [--limit N] [--session ID] [--analyzer ID] [--model provider/model]`
 
