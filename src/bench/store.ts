@@ -59,7 +59,7 @@ export class BenchStore {
 
 	async registerPrompt(role: string, text: string): Promise<string> {
 		const sha = sha256Hex(text);
-		await q.insertPrompt(this.db, sha, role, text);
+		await q.insertBenchRow(this.db, "bench_prompt", { sha256: sha, role, text });
 		return sha;
 	}
 
@@ -70,12 +70,12 @@ export class BenchStore {
 
 	async ensureModel(ref: ModelRef): Promise<ModelRow> {
 		const row = this.registerModel(ref);
-		await q.insertModel(this.db, row);
+		await q.insertBenchRow(this.db, "bench_model", { ...row });
 		return row;
 	}
 
 	async registerPrices(prices: Array<{ modelId: string; effectiveFrom: string; input: number; cachedInput: number; cacheWrite: number; output: number; source?: string }>): Promise<void> {
-		for (const p of prices) await q.insertPrice(this.db, { model_id: p.modelId, effective_from: p.effectiveFrom, input: p.input, cachedInput: p.cachedInput, cacheWrite: p.cacheWrite, output: p.output, source: p.source });
+		for (const p of prices) await q.insertBenchRow(this.db, "bench_price", { model_id: p.modelId, effective_from: p.effectiveFrom, input_usd_per_mtok: p.input, cached_input_usd_per_mtok: p.cachedInput, cache_write_usd_per_mtok: p.cacheWrite, output_usd_per_mtok: p.output, source: p.source });
 	}
 
 	/** Call the provider for one recipe, or return the stored answer when the recipe already succeeded. */
@@ -92,7 +92,7 @@ export class BenchStore {
 			bench_commit: req.benchCommit,
 		});
 		const now = new Date().toISOString();
-		await q.insertExperimentIfAbsent(this.db, {
+		await q.insertBenchRow(this.db, "bench_experiment", {
 			experiment_id: experimentId,
 			kind: req.kind,
 			variant_id: req.variantId,
@@ -115,7 +115,7 @@ export class BenchStore {
 				if (rawBody === undefined) throw new Error(`bench: wire store lacks the response of ${experimentId}`);
 				const answer = this.provider.extractText(rawBody);
 				const attempt = await q.nextAttemptNo(this.db, experimentId);
-				await q.insertAttempt(this.db, {
+				await q.insertBenchRow(this.db, "bench_attempt", {
 					experiment_id: experimentId,
 					attempt,
 					request_call_id: ok.request_call_id,
@@ -126,7 +126,7 @@ export class BenchStore {
 					seconds: 0,
 					started_at: now,
 				});
-				await q.insertEvent(this.db, { kind: "dedupe_hit", experiment_id: experimentId, run_id: req.runId ?? null, detail_json: canonicalJson({ attempt }), at: now });
+				await q.insertBenchRow(this.db, "bench_event", { kind: "dedupe_hit", experiment_id: experimentId, run_id: req.runId ?? null, detail_json: canonicalJson({ attempt }), at: now });
 				return { experimentId, status: "ok", answer, cached: true, attempt, callId: null, seconds: 0 };
 			}
 		}
@@ -148,7 +148,7 @@ export class BenchStore {
 			responseBytes: Buffer.from(response.rawBody, "utf8"),
 		});
 		const usage = normalizeUsage(req.model.settings.provider, { usage: response.usage });
-		await q.insertAttempt(this.db, {
+		await q.insertBenchRow(this.db, "bench_attempt", {
 			experiment_id: experimentId,
 			attempt: attemptNo,
 			request_call_id: requestCallId,
@@ -159,7 +159,7 @@ export class BenchStore {
 			seconds,
 			started_at: startedAt.toISOString(),
 		});
-		await q.insertUsage(this.db, {
+		await q.insertBenchRow(this.db, "bench_usage", {
 			experiment_id: experimentId,
 			attempt: attemptNo,
 			input_tokens: usage.inputTokens,
@@ -209,14 +209,6 @@ export class BenchStore {
 		return q.textResultsForRun(this.db, runId);
 	}
 
-	// Write helpers used by the matrix runner; all SQL lives in src/db/bench-queries.ts.
-	async insertRun(r: { runId: string; label: string; sampleId: string; createdAt: string; notes?: string | null }): Promise<void> { await q.insertRun(this.db, { run_id: r.runId, label: r.label, sample_id: r.sampleId, created_at: r.createdAt, notes: r.notes ?? null }); }
-	async insertSample(s: { sampleId: string; seed: string; ruleJson: string; createdAt: string }): Promise<void> { await q.insertSample(this.db, { sample_id: s.sampleId, seed: s.seed, rule_json: s.ruleJson, created_at: s.createdAt }); }
-	async insertSampleText(s: { sampleId: string; textSha256: string; orderNo: number; kind: string; chars: number; format: string; half: string }): Promise<void> { await q.insertSampleText(this.db, { sample_id: s.sampleId, text_sha256: s.textSha256, order_no: s.orderNo, kind: s.kind, chars: s.chars, format: s.format, half: s.half }); }
-	async insertVariant(v: { variantId: string; name: string; sourceSha256: string; toolCommit: string | null; axesJson: string; createdAt: string }): Promise<void> { await q.insertVariant(this.db, { variant_id: v.variantId, name: v.name, source_sha256: v.sourceSha256, tool_commit: v.toolCommit, axes_json: v.axesJson, created_at: v.createdAt }); }
-	async insertRunVariant(runId: string, variantId: string): Promise<void> { await q.insertRunVariant(this.db, runId, variantId); }
-	async insertTextResult(r: q.TextResultRow): Promise<void> { await q.insertTextResult(this.db, r); }
-	async insertPair(p: { pairId: string; originalTextSha256: string; rewriteSha256: string; judgePromptSha256: string; panelVersion: string; writerExperimentId: string | null }): Promise<void> { await q.insertPair(this.db, { pair_id: p.pairId, original_text_sha256: p.originalTextSha256, rewrite_sha256: p.rewriteSha256, judge_prompt_sha256: p.judgePromptSha256, panel_version: p.panelVersion, writer_experiment_id: p.writerExperimentId }); }
-	async insertVote(v: { voteId: string; pairId: string; judgeModelId: string; ord: number; reading: number; experimentId: string; winner: string | null; reason: string | null; seconds: number; costUsd: number | null }): Promise<void> { await q.insertVote(this.db, { vote_id: v.voteId, pair_id: v.pairId, judge_model_id: v.judgeModelId, ord: v.ord, reading: v.reading, experiment_id: v.experimentId, winner: v.winner, reason: v.reason, seconds: v.seconds, cost_usd: v.costUsd }); }
-	async insertEloFit(f: { fitId: string; votesSha: string; methodVersion: string; paramsJson: string; ratingsJson: string; intervalJson: string; createdAt: string }): Promise<void> { await q.insertEloFit(this.db, { fit_id: f.fitId, votes_sha256: f.votesSha, method_version: f.methodVersion, params_json: f.paramsJson, ratings_json: f.ratingsJson, interval_json: f.intervalJson, created_at: f.createdAt }); }
+	/** Insert one row into one bench table; the table and column list live in bench-queries. */
+	async insert(table: q.BenchTable, row: Record<string, unknown>): Promise<void> { await q.insertBenchRow(this.db, table, row); }
 }

@@ -138,14 +138,14 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 		perHalf: settings.perHalf,
 		status: async (row) => ((await settings.vale.check(byHash.get(row.text_hash)!.text)).passed ? "pass" : "fail"),
 	});
-	await store.insertRun({ runId: settings.runId, label: settings.label, sampleId: settings.sampleId, createdAt: now });
-	await store.insertSample({ sampleId: settings.sampleId, seed: settings.seed, ruleJson: canonicalJson({ perHalf: settings.perHalf ?? 8, kinds: ["card", "document", "pr_body", "small"] }), createdAt: now });
+	await store.insert("bench_run", { run_id: settings.runId, label: settings.label, sample_id: settings.sampleId, created_at: now });
+	await store.insert("bench_sample", { sample_id: settings.sampleId, seed: settings.seed, rule_json: canonicalJson({ perHalf: settings.perHalf ?? 8, kinds: ["card", "document", "pr_body", "small"] }), created_at: now });
 	let orderNo = 0;
 	for (const c of selection.chosen) {
-		await store.insertSampleText({
-			sampleId: settings.sampleId,
-			textSha256: c.row.text_hash,
-			orderNo: orderNo++,
+		await store.insert("bench_sample_text", {
+			sample_id: settings.sampleId,
+			text_sha256: c.row.text_hash,
+			order_no: orderNo++,
 			kind: c.row.kind,
 			chars: Math.round(c.row.raw_chars),
 			format: c.row.format,
@@ -158,15 +158,15 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 	const prefPromptSha = await store.registerPrompt("preference", PREFERENCE_PROMPT);
 	for (const m of settings.models) await store.ensureModel(m);
 	for (const v of settings.variants) {
-		await store.insertVariant({
-			variantId: v.name,
+		await store.insert("bench_variant", {
+			variant_id: v.name,
 			name: v.name,
-			sourceSha256: fs.existsSync(v.file) ? sha256Hex(fs.readFileSync(v.file)) : sha256Hex(canonicalJson({ name: v.name, axes: v.axes, params: v.params })),
-			toolCommit: null,
-			axesJson: canonicalJson(v.axes),
-			createdAt: now,
+			source_sha256: fs.existsSync(v.file) ? sha256Hex(fs.readFileSync(v.file)) : sha256Hex(canonicalJson({ name: v.name, axes: v.axes, params: v.params })),
+			tool_commit: null,
+			axes_json: canonicalJson(v.axes),
+			created_at: now,
 		});
-		await store.insertRunVariant(settings.runId, v.name);
+		await store.insert("bench_run_variant", { run_id: settings.runId, variant_id: v.name });
 	}
 
 	const prefRef = modelRef(settings.preferenceJudge.modelId);
@@ -248,7 +248,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 				pref_pass: pref.pass ? 1 : 0,
 				derive_version: DERIVE_VERSION,
 			};
-			await store.insertTextResult(result);
+			await store.insert("bench_text_result", { ...result });
 			results.push(result);
 		}
 	}
@@ -262,13 +262,13 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 			const tr = results.find((r) => r.variant_id === variant.name && r.text_sha256 === originalSha)!;
 			const rewrite = rewrites.get(`${variant.name}\u0000${originalSha}`)!;
 			const pid = pairId({ originalSha, rewriteSha: tr.rewrite_sha256, judgePromptSha, panelVersion: settings.panelVersion });
-			await store.insertPair({
-				pairId: pid,
-				originalTextSha256: originalSha,
-				rewriteSha256: tr.rewrite_sha256,
-				judgePromptSha256: judgePromptSha,
-				panelVersion: settings.panelVersion,
-				writerExperimentId: tr.experiment_id.startsWith("untouched:") ? null : tr.experiment_id,
+			await store.insert("bench_pair", {
+				pair_id: pid,
+				original_text_sha256: originalSha,
+				rewrite_sha256: tr.rewrite_sha256,
+				judge_prompt_sha256: judgePromptSha,
+				panel_version: settings.panelVersion,
+				writer_experiment_id: tr.experiment_id.startsWith("untouched:") ? null : tr.experiment_id,
 			});
 			for (const judge of panel) {
 				const reading = 0;
@@ -294,17 +294,17 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 					});
 					judgeCalls++;
 					const verdict = res.status === "ok" ? parseJudgeVerdict(res.answer) : null;
-					await store.insertVote({
-						voteId: sha256Hex(canonicalJson({ pair: pid, judge: judge.name, ord, reading })),
-						pairId: pid,
-						judgeModelId: judge.ref.id,
+					await store.insert("bench_vote", {
+						vote_id: sha256Hex(canonicalJson({ pair: pid, judge: judge.name, ord, reading })),
+						pair_id: pid,
+						judge_model_id: judge.ref.id,
 						ord,
 						reading,
-						experimentId: res.experimentId,
+						experiment_id: res.experimentId,
 						winner: winnerFromVerdict(verdict, ord),
 						reason: null,
 						seconds: res.seconds,
-						costUsd: null,
+						cost_usd: null,
 					});
 				}
 			}
@@ -331,14 +331,14 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 	const elo = fitElo([...agg.values()], { minVotes: settings.minVotes ?? 60, bootstrap: settings.bootstrap ?? 300, seed: 7 });
 	const votesSha = sha256Hex(canonicalJson([...new Set(voteIds)].sort()));
 	const fitId = sha256Hex(canonicalJson({ votesSha, methodVersion: elo.methodVersion, params: elo.params }));
-	await store.insertEloFit({
-		fitId,
-		votesSha,
-		methodVersion: elo.methodVersion,
-		paramsJson: canonicalJson(elo.params),
-		ratingsJson: canonicalJson({ ratings: elo.ratings, texts: elo.texts }),
-		intervalJson: canonicalJson(elo.ratings.map((r) => ({ variant: r.variant, low: r.eloLow, high: r.eloHigh }))),
-		createdAt: now,
+	await store.insert("bench_elo_fit", {
+		fit_id: fitId,
+		votes_sha256: votesSha,
+		method_version: elo.methodVersion,
+		params_json: canonicalJson(elo.params),
+		ratings_json: canonicalJson({ ratings: elo.ratings, texts: elo.texts }),
+		interval_json: canonicalJson(elo.ratings.map((r) => ({ variant: r.variant, low: r.eloLow, high: r.eloHigh }))),
+		created_at: now,
 	});
 
 	// 6. Summary of measures per variant.
