@@ -232,7 +232,10 @@ export function readPythonScript(src: string): PythonReading {
 	const paths: Array<{ path: string; at: number }> = [];
 	literals.forEach((l, n) => {
 		if (/^(?:[~/.$]|[A-Za-z0-9_-]+\/)[^\s'"]*\.[A-Za-z0-9]{1,8}$/.test(l.value) || /^[A-Za-z0-9_.-]+\.(?:md|markdown|mdx|txt|rst|adoc|html?|json)$/i.test(l.value)) {
-			paths.push({ path: l.value, at: at.get(n) ?? 0 });
+			const pos = at.get(n) ?? 0;
+			// A literal glued onto another value, as in `d + "/body.md"`, is the tail of a path, not a path from the root.
+			const tail = /\+\s*$/.test(code.slice(Math.max(0, pos - 16), pos));
+			paths.push({ path: tail ? l.value.replace(/^\.?\/+/, "") : l.value, at: pos });
 		}
 	});
 

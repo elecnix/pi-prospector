@@ -609,6 +609,13 @@ describe("readPythonScript", () => {
 		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps({"title": "debug"}))\nopen(p, "w").write(json.dumps({"title": "Real"}))`).payload, { title: "Real" });
 	});
 
+	it("reads a path literal glued onto another value as the tail of a path", () => {
+		const script = `d = sys.argv[1]\nopen(d + "/body.md", "w").write("""${PROSE}""")`;
+		assert.deepEqual(readPythonScript(script).paths.map((p) => p.path), ["body.md"]);
+		const all = texts(bash(`python3 - /tmp/x <<'PY'\n${script}\nPY`), bash(`gh pr create --title "fix: retries" --body-file /tmp/x/body.md`));
+		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["pr_body", "script_literal"], ["pr_title", "shell_flag"]]);
+	});
+
 	it("records a helper's edit once, at the call that passes its values", () => {
 		const r = readPythonScript(`old = "Old passage."\nnew = "New passage."\ns = open(p).read()\ndef rep(old, new):\n    global s\n    s = s.replace(old, new)\nrep(old, new)`);
 		assert.deepEqual(r.replacements.map(({ text, replaces }) => [replaces, text]), [["Old passage.", "New passage."]]);
