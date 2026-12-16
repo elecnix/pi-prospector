@@ -277,10 +277,12 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	// variable: `B=$(mktemp)` names a path the transcript never shows, and the
 	// next call names it by the path `mktemp` printed. The latest unsent draft
 	// before it is that file.
+	// The draft must be what the consumer reads: a JSON payload for a tool call, prose otherwise.
+	const readsAs = (w: FileWrite, c: FileConsumer): boolean => (c.reader.as === "json" ? parseJsonObject(w.text) !== null : isProseLike(w.text));
 	for (const c of consumers) {
 		if (writes.some((w) => after(w, c) && sameFile(w, c))) continue;
 		const draft = writes
-			.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && isProseLike(w.text) && !replacedBefore(w, c, (w2) => w2.key === w.key))
+			.filter((w) => !links.has(w) && w.ordinal < c.ordinal && isVariableKey(w.key) && readsAs(w, c) && !replacedBefore(w, c, (w2) => w2.key === w.key))
 			.pop();
 		if (draft) links.set(draft, c);
 	}

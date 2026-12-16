@@ -146,7 +146,7 @@ export function readShellCommand(command: string): ShellReading {
 				return whole;
 			});
 		}
-		return t.replace(/\/{2,}/g, "/").trim();
+		return normalizePath(t.trim());
 	};
 
 	const valueOfSubstitution = (inner: string): Value => {
@@ -422,7 +422,7 @@ export function readShellCommand(command: string): ShellReading {
 			if (value.source !== "file") continue;
 			// The field's kind is the kind the tool table gives that argument.
 			const spec = read({ [pair[1]!]: "x" })[0];
-			if (spec) reading.consumers.push({ order, key: value.key, reader: { as: "text", kind: spec.kind, field: spec.field, audience: spec.audience, format: spec.format } });
+			if (spec) reading.consumers.push({ order, key: value.key, reader: { as: "text", kind: spec.kind, field: spec.field, audience: spec.audience, format: spec.format, ...(value.around ? { around: value.around } : {}) } });
 		}
 		if (Object.keys(pairs).length > 0) {
 			for (const t of read(pairs)) {
@@ -598,6 +598,25 @@ export function ghApiKinds(endpoint: string, method: string, fieldNames: readonl
 /** A title is one line of plain text; every other field may hold Markdown. */
 function formatOfKind(kind: string): TextFormat {
 	return kind.endsWith("_title") ? "plain" : "markdown";
+}
+
+/**
+ * A path spelled one way: no repeated slash, no `.` step, and a `..` step folded
+ * into the step before it, unless that step is a variable such as `$D`.
+ */
+function normalizePath(path: string): string {
+	const steps = path.replace(/\/{2,}/g, "/").split("/");
+	const out: string[] = [];
+	for (const [i, step] of steps.entries()) {
+		if (step === "." && steps.length > 1) continue;
+		const last = out[out.length - 1];
+		if (step === ".." && i > 0 && last !== undefined && last !== "" && last !== ".." && !last.startsWith("$")) {
+			out.pop();
+			continue;
+		}
+		out.push(step);
+	}
+	return out.join("/");
 }
 
 /** A program's operands: the words after its name, without options, redirections with their targets, or heredocs. */

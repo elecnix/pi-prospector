@@ -178,7 +178,11 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
 
 /**
  * Whether a text reads as prose rather than data or code: not a JSON object,
- * not a script, and at least two sentences once its code blocks are out.
+ * not a script, and at least two sentences of 25 characters or more once its
+ * code blocks are out. The length keeps headings, labels and code comments from
+ * counting. The test gates only the texts no command is seen to send: a file
+ * left unsent, and a draft a later call reads by a path the transcript never
+ * shows. A text a command sends is recorded whatever its length.
  */
 export function isProseLike(text: string): boolean {
 	if (parseJsonObject(text) !== null) return false;

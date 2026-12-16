@@ -116,8 +116,17 @@ describe("readShellCommand: gh", () => {
 		assert.deepEqual(sent("gh api repos/o/r/issues -F constructor=x -f toString=y -f title=Fix"), [["issue_title", "Fix"]]);
 	});
 
+	it("names one file the same way with or without a ./ or a .. step", () => {
+		for (const [written, sentAs] of [["./body.md", "body.md"], ["notes/../body.md", "./body.md"], ["/tmp/x/./body.md", "/tmp/x/body.md"]]) {
+			const all = texts(bash(`cat > ${written} <<'EOF'\n${PROSE}\nEOF\ngh pr create --title "fix: retries" --body-file ${sentAs}`));
+			assert.deepEqual(all.map((t) => [t.kind, t.via]), [["pr_title", "shell_flag"], ["pr_body", "heredoc"]], written);
+		}
+	});
+
 	it("reads standard input from a file redirection, a here-string, or a cat that also redirects", () => {
 		assert.deepEqual(consumerKeys("cat body.md 2>/dev/null | gh pr comment 1 -F -"), ["body.md"]);
+		// The descriptor of `2>&1` is the redirection's target, so no reader takes it for an operand.
+		assert.deepEqual(consumerKeys("cat body.md 2>&1 | gh pr comment 1 -F -"), ["body.md"]);
 		assert.deepEqual(consumerKeys("cat < body.md | gh pr comment 1 -F -"), ["body.md"]);
 		assert.deepEqual(consumerKeys("gh pr comment 1 -F - < body.md"), ["body.md"]);
 		assert.deepEqual(sent(`gh pr comment 1 -F - <<< "The retry loop stops now."`), [["pr_comment", "The retry loop stops now."]]);
@@ -593,6 +602,19 @@ describe("readPythonScript", () => {
 });
 
 describe("readShellCommand: Python heredocs", () => {
+	it("keeps the text around a file read in an mcporter argument", () => {
+		const all = texts(exchange("write", { file_path: "/tmp/c.md", content: PROSE }), bash(`mcporter call linear.save_comment issueId=ENG-12 body="Fixes the loop. $(cat /tmp/c.md)"`));
+		assert.deepEqual(all.map((t) => [t.kind, t.text]), [["ticket_comment", `Fixes the loop. ${PROSE}`]]);
+	});
+
+	it("links a JSON payload written under a mktemp variable to the later call that sends it", () => {
+		const all = texts(
+			bash(`TB=$(mktemp) && cat > "$TB" <<'EOF'\n{"title":"Retries never stop","description":"${PROSE}"}\nEOF`),
+			bash(`mcporter call linear save_issue --args "$(cat /tmp/tmp.Xa81Qz)"`),
+		);
+		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["ticket_title", "heredoc"], ["ticket_body", "heredoc"]]);
+	});
+
 	it("writes a payload to the script's first argument, which a later mcporter call sends", () => {
 		const command = `payload=$(mktemp) && python3 - "$payload" <<'PY'\nimport json, sys\njson.dump({"title": "Retries never stop", "description": """${PROSE}"""}, open(sys.argv[1], "w"))\nPY\nmcporter call linear save_issue --args "$(cat "$payload")"`;
 		const all = texts(bash(command));
