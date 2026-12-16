@@ -223,7 +223,8 @@ export function readShellCommand(command: string): ShellReading {
 		const hd = heredocIndexOf(w);
 		if (hd !== null) return { source: "heredoc", index: hd };
 		const t = w.text.trim();
-		if (w.subs.length === 1 && (/^\$\([\s\S]*\)$/.test(t) || /^`[\s\S]*`$/.test(t))) return valueOfSubstitution(w.subs[0]!);
+		// A word that is one substitution and nothing else; text on either side makes it mixed.
+		if (w.subs.length === 1 && (t === `$(${w.subs[0]!})` || t === `\`${w.subs[0]!}\``)) return valueOfSubstitution(w.subs[0]!);
 		const v = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(t);
 		if (v) return vars.get(v[1]!) ?? { source: "unknown" };
 		if (w.subs.length > 0) return valueOfMixed(w);

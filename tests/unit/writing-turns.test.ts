@@ -80,6 +80,14 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("reads (( after a reserved word or ! as arithmetic", () => {
+		for (const opening of ["if(( n = 1 << 2 )); then", "while(( n << 1 )); do", "!(( n << 1 )) && {"]) {
+			const { skeleton, heredocs } = splitHeredocs(`${opening}\n  gh pr create --title "Fix retries" --body done\nfi`);
+			assert.deepEqual(heredocs, [], opening);
+			assert.equal(skeleton.split("\n").length, 3, opening);
+		}
+	});
+
 	it("closes a heredoc only at a line that is exactly its delimiter", () => {
 		assert.deepEqual(splitHeredocs("cat <<'EOF'\nline one\nEOF \nline two\nEOF").heredocs.map((h) => h.body), ["line one\nEOF \nline two"]);
 	});
@@ -428,6 +436,20 @@ describe("findWritingTexts", () => {
 			exchange("str_replace_based_edit_tool", { command: "create", path: "/repo/docs/guide.md", file_text: PROSE }),
 		);
 		assert.deepEqual(all.map((t) => [t.via, t.field, t.path, t.replaces]), [["file_edit", "new_str", "/repo/README.md", "Old passage."], ["file_edit", "new_str", "/repo/README.md", null], ["file_write", "file_text", "/repo/docs/guide.md", null]]);
+	});
+
+	it("keeps the text after a file read that opens a flag's value", () => {
+		const all = texts(exchange("write", { file_path: "/tmp/c.md", content: PROSE }), bash(`gh pr comment 1 --body "$(cat /tmp/c.md) (draft)"`));
+		assert.deepEqual(all.map((t) => [t.kind, t.text]), [["pr_comment", `${PROSE} (draft)`]]);
+	});
+
+	it("links a send to its exact path, not to a same-named relative file written later", () => {
+		const all = texts(
+			exchange("write", { file_path: "/tmp/pr-body.md", content: PROSE }),
+			bash(`cat > pr-body.md <<'EOF'\n${PROSE2}\nEOF`),
+			bash(`gh pr create --title "fix: retries" --body-file /tmp/pr-body.md`),
+		);
+		assert.deepEqual(all.map((t) => [t.kind, t.text]), [["pr_body", PROSE], ["document", PROSE2], ["pr_title", "fix: retries"]]);
 	});
 
 	it("labels an mcporter argument by where its value came from", () => {
@@ -803,6 +825,13 @@ describe("isProseLike and docRole", () => {
 });
 
 describe("corpus output", () => {
+	it("plans with the session's own config, not the defaults", () => {
+		const messages = exchange("parent_report", { status: "progress", text: "Opened the pull request for the retry fix." });
+		const ctx = (config: Record<string, unknown>) => ({ sessionId: "s1", messages, allNodes: [], ownNodes: [], dependencyNodes: {}, config }) as unknown as Parameters<typeof writingTurnsAnalyzer.plan>[0];
+		assert.equal((writingTurnsAnalyzer.plan(ctx({ ...DEFAULT_WRITING_TURNS_CONFIG })) as unknown[]).length, 1);
+		assert.equal((writingTurnsAnalyzer.plan(ctx({ ...DEFAULT_WRITING_TURNS_CONFIG, includeAgentAudience: false })) as unknown[]).length, 0);
+	});
+
 	it("keeps the node with the larger id when two nodes of a text share a creation time", async () => {
 		const [text] = texts(exchange("card_post", { title: "Ship it?" }));
 		const node = (id: string, content: WritingText): AnalysisNodeRow => ({ id, node_kind: "metric", content_json: JSON.stringify(content), created_at: "2026-10-01T10:00:00.000Z" }) as AnalysisNodeRow;

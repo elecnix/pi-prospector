@@ -275,11 +275,17 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	// A send names its file by path, or across calls by file name alone. Only a
 	// write that names the file at least as exactly replaces an earlier one.
 	const match = (w: FileWrite, c: FileConsumer): number => (!feeds(w, c) ? 0 : w.key === c.key ? 2 : 1);
+	// When a write names the sent path itself, a write that shares only the file
+	// name is another file, unless it edits a passage that file already holds.
+	const editsSentFile = (w: FileWrite, c: FileConsumer): boolean =>
+		w.replaces !== null && writes.some((w2) => w2 !== w && after(w2, w) && (match(w2, c) === 2 || (match(w2, c) === 1 && !w2.overwrites)) && w2.text.includes(w.replaces!));
 	const links = new Map<FileWrite, FileConsumer>();
 	for (const w of writes) {
 		const consumer = consumers.find((c) => {
 			const strength = match(w, c);
-			return strength > 0 && !replacedBefore(w, c, (w2) => match(w2, c) >= strength);
+			if (strength === 0) return false;
+			if (strength === 1 && writes.some((w2) => match(w2, c) === 2) && !editsSentFile(w, c)) return false;
+			return !replacedBefore(w, c, (w2) => match(w2, c) >= strength);
 		});
 		if (consumer) links.set(w, consumer);
 	}

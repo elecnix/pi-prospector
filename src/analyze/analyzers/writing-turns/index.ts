@@ -160,7 +160,8 @@ export const writingTurnsAnalyzer: Analyzer = {
 
 	plan(ctx: AnalyzerPlanContext): AnalysisUnit[] {
 		if (ctx.messages.length === 0) return [];
-		const config = resolveConfig(ctx.config.configJson);
+		// The plan context carries the config values themselves, not the config row.
+		const config = resolveConfig(ctx.config);
 		// One unit per text, so a session that writes another text adds a node and
 		// leaves the nodes of its earlier texts alone.
 		return findWritingTexts(ctx.sessionId, ctx.messages, config).map((text) => {

@@ -362,7 +362,7 @@ One metric node per text, anchored to the message whose call wrote it. No model 
 prospect output writing-turns:corpus --since 2026-10-01 --audience person --out ~/private/corpus
 ```
 
-The output leaves out a text that its session already holds, such as a report an agent sends again. Pass `--distinct false` to keep every repeat. The lines hold the texts themselves, so write them somewhere private. The definitions print with `prospect metrics --analyzer writing-turns`.
+The output leaves out a text that its session already holds, such as a report an agent sends again. Pass `--distinct false` to keep every repeat. The lines hold the texts themselves, so write them somewhere private. The analysis graph holds them too, because each metric node stores its whole text, so keep the prospector database just as private. The definitions print with `prospect metrics --analyzer writing-turns`.
 
 Source: [`writing-turns/index.ts`](./src/analyze/analyzers/writing-turns/index.ts) · tool arguments in [`tools.ts`](./src/analyze/analyzers/writing-turns/tools.ts) · shell commands in [`read-shell.ts`](./src/analyze/analyzers/writing-turns/read-shell.ts) and [`shell.ts`](./src/analyze/analyzers/writing-turns/shell.ts) · Python scripts in [`python.ts`](./src/analyze/analyzers/writing-turns/python.ts) · links and records in [`detect.ts`](./src/analyze/analyzers/writing-turns/detect.ts).
 

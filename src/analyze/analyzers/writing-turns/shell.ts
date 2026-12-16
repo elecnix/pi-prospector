@@ -131,8 +131,8 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 				rebuilt += arith ? "$((" : "$(";
 				p += arith ? 2 : 1;
 				continue;
-			} else if (ch === "(" && line[p + 1] === "(" && /^[\s;&|(]?$/.test(line[p - 1] ?? "")) {
-				// `((…))` at a command's start is arithmetic too.
+			} else if (ch === "(" && line[p + 1] === "(" && /(?:^|[\s;&|(!])(?:if|elif|while|until|then|do|else)?$/.test(line.slice(0, p))) {
+				// `((…))` at a command's start is arithmetic too, including right after a reserved word or `!`.
 				stack.push({ kind: "sh", depth: 2, arith: true });
 				rebuilt += "((";
 				p++;
