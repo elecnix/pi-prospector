@@ -145,6 +145,23 @@ describe("runFirstMatrix", () => {
 		}
 	});
 
+	it("keys sample rows and result rows by the hash of the text itself, even when the corpus declares another hash", async () => {
+		const corpusPath = path.join(tmp, "declared-hash.jsonl");
+		const lines = [0, 1, 2, 3].map((i) => {
+			const text = i % 2 === 0 ? `Card ${i} has a very long opening sentence for a reader to read.` : `Card ${i} is plain and short enough for a busy reader who skims it.`;
+			return JSON.stringify({ text_id: `t${i}`, text_hash: `declared-hash-${i}`, audience: "person", kind: i % 2 === 0 ? "card" : "document", format: "markdown", raw_chars: text.length, code_blocks: 0, text });
+		});
+		fs.writeFileSync(corpusPath, lines.join("\n") + "\n");
+		const provider = new ScriptedProvider();
+		const store = new BenchStore(t.db, provider);
+		const base = settings(provider);
+		await runFirstMatrix(store, { ...base, runId: "declared-hash-run", sampleId: "sample-declared", corpusPath, variants: FIRST_MATRIX_VARIANTS.filter((v) => v.name === "v2-plain-cheap"), vale: FakeVale, runner });
+		const sampleRows = (await t.db.prepare("SELECT text_sha256 FROM bench_sample_text WHERE sample_id = ?").all("sample-declared")) as Array<{ text_sha256: string }>;
+		const resultRows = (await t.db.prepare("SELECT DISTINCT text_sha256 FROM bench_text_result WHERE run_id = ?").all("declared-hash-run")) as Array<{ text_sha256: string }>;
+		assert.equal(sampleRows.length, resultRows.length);
+		assert.deepEqual(sampleRows.map((r) => r.text_sha256).sort(), resultRows.map((r) => r.text_sha256).sort());
+	});
+
 	it("rejects a corpus row that lacks a required field", async () => {
 		const { loadCorpus } = await import("../../src/bench/matrix.js");
 		const bad = path.join(tmp, "bad-corpus.jsonl");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { benchMain, parseBenchArgs } from "../../src/commands/bench.js";
+import { benchMain, expandHome, parseBenchArgs } from "../../src/commands/bench.js";
 import { textSha256 } from "../../src/bench/hash.js";
 import { copyAndCallRunner as runner, fakeVale as vale, OfflineProvider as EchoProvider } from "./bench-fixtures.js";
 
@@ -59,6 +59,14 @@ function writeFixture(dir: string): string {
 }
 
 describe("prospect bench command", () => {
+	it("expands a leading tilde on every external path, including the variant tool path", () => {
+		const home = process.env["HOME"] ?? "";
+		assert.equal(expandHome("~/bin/variant-tool"), `${home}/bin/variant-tool`);
+		assert.equal(expandHome("~"), home);
+		assert.equal(expandHome("/opt/bin/variant-tool"), "/opt/bin/variant-tool");
+		assert.equal(expandHome("~other/x"), "~other/x");
+	});
+
 	it("parses matrix arguments and rejects unknown flags", () => {
 		assert.deepEqual(parseBenchArgs("matrix --settings s.json --provider recorded:f.json --out o.json"), { action: "matrix", settings: "s.json", provider: "recorded:f.json", out: "o.json" });
 		assert.throws(() => parseBenchArgs("matrix"), /needs --settings/);

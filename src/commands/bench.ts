@@ -114,6 +114,11 @@ export function parseBenchArgs(args: string): BenchArgs {
 	return { action, settings, provider, out };
 }
 
+/** Expand a leading `~` to the home directory, as a shell does; other paths pass through unchanged. */
+export function expandHome(p: string): string {
+	return p.replace(/^~(?=$|\/)/, process.env["HOME"] ?? "~");
+}
+
 export interface BenchDeps {
 	provider?: ModelProvider;
 	runner?: VariantRunner;
@@ -144,13 +149,13 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 	const runner =
 		deps.runner ??
 		new CommandVariantRunner({
-			bin: settingsFile.variantRunner.bin,
+			bin: expandHome(settingsFile.variantRunner.bin),
 			bindFlag: settingsFile.variantRunner.bindFlag,
 			moduleOp: settingsFile.variantRunner.moduleOp,
-			variantDir: settingsFile.variantRunner.variantDir.replace(/^~/, process.env["HOME"] ?? "~"),
+			variantDir: expandHome(settingsFile.variantRunner.variantDir),
 			preludeFiles: settingsFile.variantRunner.preludeFiles,
 		});
-	const vale = deps.vale ?? new ValeCli({ configPath: settingsFile.valeConfig.replace(/^~/, process.env["HOME"] ?? "~") });
+	const vale = deps.vale ?? new ValeCli({ configPath: expandHome(settingsFile.valeConfig) });
 	const db = openAsyncDatabase(getDbPath());
 	try {
 		await migrate(db);
@@ -166,7 +171,7 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 			label: settingsFile.label,
 			sampleId: settingsFile.sampleId,
 			seed: settingsFile.seed,
-			corpusPath: settingsFile.corpusPath.replace(/^~/, process.env["HOME"] ?? "~"),
+			corpusPath: expandHome(settingsFile.corpusPath),
 			variants,
 			models: settingsFile.models as ModelRef[],
 			panel: settingsFile.panel,

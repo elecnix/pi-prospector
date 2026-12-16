@@ -67,9 +67,12 @@ export class CommandVariantRunner implements VariantRunner {
 			files: [...(this.options.preludeFiles ?? []).map((f) => path.resolve(this.options.variantDir, f)), path.resolve(this.options.variantDir, ctx.variant.file)],
 		};
 		const sockets = new Set<net.Socket>();
-		const server = net.createServer((socket) => {
+		// allowHalfOpen keeps the writable side of a socket open when the host sends FIN on stdin EOF, so replies to calls already in flight still arrive.
+		const server = net.createServer({ allowHalfOpen: true }, (socket) => {
 			sockets.add(socket);
 			socket.on("close", () => sockets.delete(socket));
+			// The host ends its side only after every reply arrived, so once its FIN arrives the bench can close its side too.
+			socket.on("end", () => socket.end());
 			this.serve(socket, ctx);
 		});
 		try {

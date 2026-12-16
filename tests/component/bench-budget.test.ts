@@ -180,7 +180,7 @@ describe("a matrix run under a ceiling", () => {
 		const provider = new ScriptedProvider();
 		const store = new BenchStore(t.db, provider);
 		await store.registerPrices(PRICES);
-		// Two preference calls cost about $0.00015 and are estimated near $0.0014; a writer call is estimated near $0.00223. This ceiling admits both preference calls and stops before the writer.
+		// Each preference call costs $0.00015 and is estimated near $0.0014, and a writer call is estimated near $0.00223. After both preference calls the spent total is $0.0003, and $0.0003 plus the writer estimate passes this ceiling.
 		store.setBudget(0.0025);
 		await assert.rejects(() => runFirstMatrix(store, { ...settings(corpusPath), vale: FakeVale, runner }), BudgetStoppedError);
 		const callsAtStop = provider.calls;

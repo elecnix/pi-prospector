@@ -141,9 +141,11 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 	await store.insert("bench_sample", { sample_id: settings.sampleId, seed: settings.seed, rule_json: canonicalJson({ perHalf: settings.perHalf ?? 8, kinds: ["card", "document", "pr_body", "small"] }), created_at: now });
 	let orderNo = 0;
 	for (const c of selection.chosen) {
+		// Key the sample row by the hash of the text itself, the same key bench_text_result and the recipe use.
+		const sampleTextSha = textSha256(byHash.get(c.row.text_hash)!.text);
 		await store.insert("bench_sample_text", {
 			sample_id: settings.sampleId,
-			text_sha256: c.row.text_hash,
+			text_sha256: sampleTextSha,
 			order_no: orderNo++,
 			kind: c.row.kind,
 			chars: Math.round(c.row.raw_chars),

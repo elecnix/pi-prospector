@@ -70,8 +70,9 @@ export function liveSettingsProblem(settings: Partial<ModelSettings>): string | 
 
 /** The name of the environment variable a route reads its key from: never the value. */
 export function credentialVariable(settings: ModelSettings): string | null {
-	const route = LIVE_ROUTES[settings.provider as LiveRouteName];
-	if (!route || route.keyEnv === null) return null;
+	if (!isLiveRoute(settings.provider)) return null;
+	const route = LIVE_ROUTES[settings.provider];
+	if (route.keyEnv === null) return null;
 	return settings.keyEnv ?? route.keyEnv;
 }
 
@@ -271,9 +272,10 @@ export class LiveProvider implements ModelProvider {
 		} catch (err) {
 			return errorResponse(body, null, `bedrock client failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
 		}
+		const timeoutSeconds = req.settings.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
 		let answer: unknown;
 		try {
-			answer = await sender.send(input);
+			answer = await sender.send({ ...input, abortSignal: AbortSignal.timeout(timeoutSeconds * 1000) });
 		} catch (err) {
 			const e = err as { name?: string; message?: string; $metadata?: { httpStatusCode?: number } };
 			const status = typeof e.$metadata?.httpStatusCode === "number" ? e.$metadata.httpStatusCode : null;

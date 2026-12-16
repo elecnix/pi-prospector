@@ -74,6 +74,36 @@ describe("CommandVariantRunner", () => {
 		assert.equal((out.trace as { vale: boolean }).vale, true);
 	});
 
+	it("answers a tool that closes the host's stdin before it reads the replies", async () => {
+		const early = path.join(tmp, "early-close-tool.mjs");
+		fs.writeFileSync(
+			early,
+			`import { spawn } from "node:child_process";\n` +
+				`import * as fs from "node:fs";\n` +
+				`const args = process.argv.slice(2);\n` +
+				`const dash = args.indexOf("--");\n` +
+				`const host = spawn(args[2], args.slice(3, dash), { stdio: ["pipe", "pipe", "inherit"] });\n` +
+				`host.stdin.write(JSON.stringify({ extern: "Variant.model_call", arg: { modelId: "m1", system: "S", staticInstructions: "I", text: "Hello.", draw: 0 } }) + "\\n");\n` +
+				`host.stdin.write(JSON.stringify({ extern: "Variant.vale_check", arg: { text: "Hello." } }) + "\\n");\n` +
+				`host.stdin.end();\n` +
+				`let buf = ""; const lines = [];\n` +
+				`host.stdout.setEncoding("utf8").on("data", (c) => { buf += c; let nl; while ((nl = buf.indexOf("\\n")) >= 0) { lines.push(buf.slice(0, nl)); buf = buf.slice(nl + 1); } if (lines.length >= 2) { console.log(JSON.stringify({ rewrite: JSON.parse(lines[0]).result.text, rewrites: [], trace: null })); process.exit(0); } });\n`,
+		);
+		const bin = path.join(tmp, "early-close-tool");
+		fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${early}" "$@"\n`);
+		fs.chmodSync(bin, 0o755);
+		const runner = new CommandVariantRunner({ bin, bindFlag: "-bind", moduleOp: "Variant.run", variantDir: tmp, timeoutMs: 5000 });
+		const ctx: VariantContext = {
+			variant: VARIANT,
+			text: "Hello.",
+			textSha256: "sha",
+			checkVale: async () => ({ passed: true, errors: 0, warnings: 0, suggestions: 0, totalAlerts: 0, byRule: {} }),
+			callModel: async (r) => ({ text: `${r.text} rewritten`, status: "ok", error: null }),
+		};
+		const out = await runner.run(ctx);
+		assert.equal(out.rewrite, "Hello. rewritten");
+	});
+
 	it("matches extern names with or without a module prefix", async () => {
 		const { matchesExtern } = await import("../../src/bench/command-runner.js");
 		assert.equal(matchesExtern("Variant.model_call", "model_call"), true);

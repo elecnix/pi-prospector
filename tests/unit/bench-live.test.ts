@@ -225,6 +225,8 @@ describe("LiveProvider on the Bedrock route", () => {
 		assert.equal(r.text, "An invented Converse answer.");
 		assert.equal(r.finishReason, "end_turn");
 		assert.deepEqual(made, [{ region: "us-east-1", profile: "bench-test-profile" }]);
+		assert.ok(inputs[0]!["abortSignal"] instanceof AbortSignal, "the Bedrock call carries the timeout signal");
+		assert.equal("abortSignal" in JSON.parse(r.requestBody), false, "the stored body leaves the signal out");
 		assert.deepEqual((inputs[0]!["system"] as unknown[])[1], { cachePoint: { type: "default" } });
 		assert.equal((JSON.parse(r.requestBody) as { modelId: string }).modelId, "invented-model");
 		assert.deepEqual(r.usage, { inputTokens: 12, outputTokens: 4, totalTokens: 16, cacheReadInputTokens: 20, cacheWriteInputTokens: 0 });
@@ -247,6 +249,13 @@ describe("live settings checks", () => {
 	it("refuse routing and seed on routes that take none", () => {
 		assert.match(liveSettingsProblem(req({ routing: { order: ["x"] } }).settings) ?? "", /ollama takes no routing/);
 		assert.match(liveSettingsProblem(req({ provider: "bedrock", region: "r", profile: "p", seed: 1 }).settings) ?? "", /bedrock takes no seed/);
+	});
+
+	it("returns null for a provider name that only exists on Object.prototype", async () => {
+		const { credentialVariable } = await import("../../src/bench/live-provider.js");
+		assert.equal(credentialVariable({ provider: "constructor", model: "m", maxTokens: 1 }), null);
+		assert.equal(credentialVariable({ provider: "toString", model: "m", maxTokens: 1 }), null);
+		assert.equal(credentialVariable({ provider: "ollama", model: "m", maxTokens: 1 }), "OLLAMA_ELECNIX_KEY");
 	});
 
 	it("name the three live routes and their default key variables", () => {

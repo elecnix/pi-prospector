@@ -23,6 +23,12 @@ function main(): void {
 	});
 	let buffer = "";
 	let nextRequestId = 1;
+	// Calls sent to the bench whose reply has not arrived yet. Stdin may close before the tool reads its results, so the socket ends only once every sent call has its reply.
+	let pending = 0;
+	let stdinClosed = false;
+	const endWhenDrained = () => {
+		if (stdinClosed && pending === 0) socket.end();
+	};
 	socket.setEncoding("utf8");
 	socket.on("data", (chunk: string) => {
 		buffer += chunk;
@@ -37,8 +43,10 @@ function main(): void {
 			} catch {
 				continue;
 			}
+			pending = Math.max(0, pending - 1);
 			const out = reply.error !== undefined ? JSON.stringify({ result: { error: reply.error } }) : JSON.stringify({ result: reply.result });
 			write(orderer.push(reply.id, out + "\n"));
+			endWhenDrained();
 		}
 	});
 	const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -51,9 +59,13 @@ function main(): void {
 			return;
 		}
 		const id = nextRequestId++;
+		pending++;
 		socket.write(JSON.stringify({ id, extern: call.extern, arg: call.arg }) + "\n");
 	});
-	rl.on("close", () => socket.end());
+	rl.on("close", () => {
+		stdinClosed = true;
+		endWhenDrained();
+	});
 }
 
 main();
