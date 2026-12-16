@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { Check } from "typebox/value";
 import { canonicalJson, sha256Hex, textSha256 } from "./hash.js";
+import { BudgetStoppedError } from "./budget.js";
 import { fitElo, type EloResult } from "./elo.js";
 import {
 	JUDGE_PROMPT_JS2,
@@ -135,7 +136,8 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 		perHalf: settings.perHalf,
 		status: async (row) => ((await settings.vale.check(byHash.get(row.text_hash)!.text)).passed ? "pass" : "fail"),
 	});
-	await store.insert("bench_run", { run_id: settings.runId, label: settings.label, sample_id: settings.sampleId, created_at: now });
+	await store.insert("bench_run", { run_id: settings.runId, label: settings.label, sample_id: settings.sampleId, created_at: now, status: "running" });
+	await store.setRunStatus(settings.runId, "running");
 	await store.insert("bench_sample", { sample_id: settings.sampleId, seed: settings.seed, rule_json: canonicalJson({ perHalf: settings.perHalf ?? 8, kinds: ["card", "document", "pr_body", "small"] }), created_at: now });
 	let orderNo = 0;
 	for (const c of selection.chosen) {
@@ -200,6 +202,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 						chainKey: sha256Hex(canonicalJson({ variant: variant.name, model: ref.id, promptSha, draw: req.draw })),
 						runId: settings.runId,
 						benchCommit: settings.benchCommit,
+						userPrefixBytes: rendered.staticPrefixBytes,
 					});
 					if (res.status === "ok") okCalls.push({ experimentId: res.experimentId, text: res.answer });
 					return { text: res.answer, status: res.status, error: null };
@@ -209,8 +212,11 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 			try {
 				out = await settings.runner.run(ctx);
 			} catch (err) {
+				store.throwIfStopped();
+				if (err instanceof BudgetStoppedError) throw err;
 				throw new Error(`bench: variant ${variant.name} failed on text ${row.text_id}: ${err instanceof Error ? err.message : String(err)}`);
 			}
+			store.throwIfStopped();
 			const rewrite = out.rewrite;
 			// A multi-draw variant makes several calls. The result names the call whose answer the runner returned.
 			const writeExperiment = okCalls.find((c) => c.text === rewrite)?.experimentId ?? null;
@@ -364,6 +370,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 			wordsOut: mine.reduce((s, r) => s + r.words_out, 0),
 		};
 	});
+	await store.setRunStatus(settings.runId, "complete");
 	const events = await store.events(settings.runId);
 	return {
 		runId: settings.runId,

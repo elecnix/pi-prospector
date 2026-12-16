@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AsyncDatabase } from "../db/async-db.js";
 import * as q from "../db/bench-queries.js";
 import { canonicalJson, recipeId, sha256Hex } from "./hash.js";
+import { BudgetStoppedError, estimateCostUsd } from "./budget.js";
 import type { ModelProvider } from "./provider.js";
 import { normalizeUsage } from "./usage.js";
 import type { ModelSettings } from "./types.js";
@@ -26,6 +27,8 @@ export interface ModelCallRequest {
 	chainKey: string;
 	runId?: string | null;
 	benchCommit: string;
+	/** Bytes at the start of `user` that stay the same across texts, where a live route may put a cache breakpoint. */
+	userPrefixBytes?: number;
 }
 
 export interface ModelCallResult {
@@ -52,10 +55,58 @@ export interface ModelRow {
  * network request and no payment.
  */
 export class BenchStore {
+	private budget: { ceilingUsd: number } | null = null;
+	private stopped: BudgetStoppedError | null = null;
+
 	constructor(
 		private readonly db: AsyncDatabase,
 		private readonly provider: ModelProvider,
 	) {}
+
+	/** Cap the run's spending in USD. Before each network call the bench sums the run's stored cost and this call's estimate. */
+	setBudget(ceilingUsd: number): void {
+		if (!(Number.isFinite(ceilingUsd) && ceilingUsd > 0)) throw new Error("bench budget ceiling must be a positive number of US dollars");
+		this.budget = { ceilingUsd };
+		this.stopped = null;
+	}
+
+	/** Throw the budget stop once it has happened, so a run whose variant process swallowed the error still ends. */
+	throwIfStopped(): void {
+		if (this.stopped) throw this.stopped;
+	}
+
+	async setRunStatus(runId: string, status: string): Promise<void> {
+		await q.setRunStatus(this.db, runId, status);
+	}
+
+	/**
+	 * Stop the run when this call would pass the ceiling. The experiment row
+	 * stays pending with no attempt, every stored answer stays, and the run is
+	 * recorded as stopped_at_budget.
+	 */
+	private async chargeOrStop(req: ModelCallRequest, experimentId: string): Promise<void> {
+		const ceilingUsd = this.budget!.ceilingUsd;
+		const runId = req.runId!;
+		const price = await q.latestPrice(this.db, req.model.id);
+		if (!price) throw new Error(`bench budget needs a price row for model '${req.model.id}' before it can price a call`);
+		const spent = await q.runCost(this.db, runId);
+		if (spent.unpriced > 0) throw new Error(`bench budget cannot price ${spent.unpriced} stored calls of run ${runId}: a model has no price row`);
+		const inputBytes = Buffer.byteLength(req.system, "utf8") + Buffer.byteLength(req.user, "utf8");
+		const estimateUsd = estimateCostUsd(inputBytes, req.model.settings.maxTokens, price);
+		if (spent.usd + estimateUsd <= ceilingUsd) return;
+		const detail = { ceilingUsd, spentUsd: spent.usd, estimateUsd, modelId: req.model.id };
+		const now = new Date().toISOString();
+		await q.insertBenchRow(this.db, "bench_event", {
+			kind: "stopped_at_budget",
+			experiment_id: experimentId,
+			run_id: runId,
+			detail_json: canonicalJson({ ceiling_usd: ceilingUsd, spent_usd: spent.usd, estimate_usd: estimateUsd, model_id: req.model.id }),
+			at: now,
+		});
+		await q.setRunStatus(this.db, runId, "stopped_at_budget");
+		this.stopped = new BudgetStoppedError(runId, detail);
+		throw this.stopped;
+	}
 
 	async registerPrompt(role: string, text: string): Promise<string> {
 		const sha = sha256Hex(text);
@@ -132,11 +183,13 @@ export class BenchStore {
 			}
 		}
 
+		if (this.budget !== null && req.runId) await this.chargeOrStop(req, experimentId);
+
 		const attemptNo = await q.nextAttemptNo(this.db, experimentId);
 		const callId = randomUUID();
 		const startedAt = new Date();
 		const t0 = Date.now();
-		const response = await this.provider.complete({ settings: req.model.settings, system: req.system, user: req.user });
+		const response = await this.provider.complete({ settings: req.model.settings, system: req.system, user: req.user, userPrefixBytes: req.userPrefixBytes });
 		const seconds = (Date.now() - t0) / 1000;
 		const requestCallId = wireIds(callId).requestCallId;
 		const responseCallId = wireIds(callId).responseCallId;
@@ -159,6 +212,7 @@ export class BenchStore {
 			error_class: response.error ? response.error.split(":")[0]!.slice(0, 80) : null,
 			seconds,
 			started_at: startedAt.toISOString(),
+			run_id: req.runId ?? null,
 		});
 		await q.insertBenchRow(this.db, "bench_usage", {
 			experiment_id: experimentId,

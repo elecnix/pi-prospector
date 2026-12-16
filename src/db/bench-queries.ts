@@ -16,10 +16,10 @@ export const INSERT_SPECS = {
 		verb: "OR IGNORE",
 		columns: ["experiment_id", "kind", "variant_id", "prompt_sha256", "model_id", "input_text_sha256", "input_render_sha256", "draw", "bench_commit", "created_at", "status", "answer_sha256", "stop_reason"],
 	},
-	bench_attempt: { verb: "OR REPLACE", columns: ["experiment_id", "attempt", "request_call_id", "response_call_id", "status", "http_status", "error_class", "seconds", "started_at"] },
+	bench_attempt: { verb: "OR REPLACE", columns: ["experiment_id", "attempt", "request_call_id", "response_call_id", "status", "http_status", "error_class", "seconds", "started_at", "run_id"] },
 	bench_usage: { verb: "OR REPLACE", columns: ["experiment_id", "attempt", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "cost_usd_reported", "static_prefix_bytes", "request_bytes"] },
 	bench_event: { verb: "", columns: ["kind", "experiment_id", "run_id", "detail_json", "at"] },
-	bench_run: { verb: "OR IGNORE", columns: ["run_id", "label", "sample_id", "created_at", "notes"] },
+	bench_run: { verb: "OR IGNORE", columns: ["run_id", "label", "sample_id", "created_at", "notes", "status"] },
 	bench_run_variant: { verb: "OR IGNORE", columns: ["run_id", "variant_id"] },
 	bench_sample: { verb: "OR IGNORE", columns: ["sample_id", "seed", "rule_json", "created_at"] },
 	bench_sample_text: { verb: "OR IGNORE", columns: ["sample_id", "text_sha256", "order_no", "kind", "chars", "format", "half"] },
@@ -76,6 +76,7 @@ export interface AttemptRow {
 	error_class: string | null;
 	seconds: number;
 	started_at: string;
+	run_id: string | null;
 }
 
 export interface UsageRow {
@@ -149,6 +150,50 @@ export async function getAttempts(db: AsyncDatabase, experimentId: string): Prom
 
 export async function getOkAttempt(db: AsyncDatabase, experimentId: string): Promise<AttemptRow | undefined> {
 	return (await db.prepare("SELECT * FROM bench_attempt WHERE experiment_id = ? AND status = 'ok' AND response_call_id IS NOT NULL ORDER BY attempt LIMIT 1").get(experimentId)) as AttemptRow | undefined;
+}
+
+export interface PriceRow {
+	model_id: string;
+	effective_from: string;
+	input_usd_per_mtok: number;
+	cached_input_usd_per_mtok: number;
+	cache_write_usd_per_mtok: number;
+	output_usd_per_mtok: number;
+}
+
+/** The price row in force for a model: its newest effective_from. */
+export async function latestPrice(db: AsyncDatabase, modelId: string): Promise<PriceRow | undefined> {
+	return (await db.prepare("SELECT * FROM bench_price WHERE model_id = ? ORDER BY effective_from DESC LIMIT 1").get(modelId)) as PriceRow | undefined;
+}
+
+/**
+ * What one run has spent so far: every stored usage row of the run's attempts,
+ * priced at its model's current price. `unpriced` counts usage rows whose model
+ * has no price row, which the budget treats as unknown rather than zero.
+ */
+export async function runCost(db: AsyncDatabase, runId: string): Promise<{ usd: number; unpriced: number }> {
+	const row = (await db
+		.prepare(
+			`SELECT
+				COALESCE(SUM(
+					((u.input_tokens - u.cache_read_tokens - u.cache_write_tokens) * p.input_usd_per_mtok
+					 + u.cache_read_tokens * p.cached_input_usd_per_mtok
+					 + u.cache_write_tokens * p.cache_write_usd_per_mtok
+					 + u.output_tokens * p.output_usd_per_mtok) / 1000000.0), 0) AS usd,
+				COALESCE(SUM(CASE WHEN p.model_id IS NULL THEN 1 ELSE 0 END), 0) AS unpriced
+			 FROM bench_attempt a
+			 JOIN bench_usage u ON u.experiment_id = a.experiment_id AND u.attempt = a.attempt
+			 JOIN bench_experiment e ON e.experiment_id = a.experiment_id
+			 LEFT JOIN bench_price p ON p.model_id = e.model_id
+				AND p.effective_from = (SELECT MAX(p2.effective_from) FROM bench_price p2 WHERE p2.model_id = e.model_id)
+			 WHERE a.run_id = ?`,
+		)
+		.get(runId)) as { usd: number; unpriced: number };
+	return { usd: row.usd, unpriced: row.unpriced };
+}
+
+export async function setRunStatus(db: AsyncDatabase, runId: string, status: string): Promise<void> {
+	await db.prepare("UPDATE bench_run SET status = ? WHERE run_id = ?").run(status, runId);
 }
 
 export async function getUsage(db: AsyncDatabase, experimentId: string): Promise<UsageRow[]> {

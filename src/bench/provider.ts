@@ -1,11 +1,14 @@
 import * as fs from "node:fs";
 import { canonicalJson } from "./hash.js";
+import { isLiveRoute, LiveProvider } from "./live-provider.js";
 import type { ModelSettings, ProviderResponse } from "./types.js";
 
 export interface ProviderCallRequest {
 	settings: ModelSettings;
 	system: string;
 	user: string;
+	/** Bytes at the start of `user` that stay the same across texts, where a cache breakpoint may sit. */
+	userPrefixBytes?: number;
 }
 
 export interface ModelProvider {
@@ -13,6 +16,8 @@ export interface ModelProvider {
 	complete(req: ProviderCallRequest): Promise<ProviderResponse>;
 	/** Read the answer text out of a stored response body, so a dedupe hit needs no network call. */
 	extractText(rawBody: string): string;
+	/** Fail before the run starts when the provider cannot serve these settings, such as a missing key variable. */
+	verify?(settings: ModelSettings): Promise<void>;
 }
 
 /** What the bench sends as the request body: one canonical JSON document, keys in fixed order. */
@@ -103,16 +108,27 @@ export function extractTextFromBody(rawBody: string): string {
 		const content = message !== null && typeof message === "object" ? (message as Record<string, unknown>)["content"] : undefined;
 		if (typeof content === "string") return content;
 	}
-	if (Array.isArray(obj["content"])) {
+	const blocks = Array.isArray(obj["content"]) ? obj["content"] : bedrockContent(obj);
+	if (Array.isArray(blocks)) {
 		const parts: string[] = [];
-		for (const block of obj["content"]) {
+		for (const block of blocks) {
 			if (block === null || typeof block !== "object") continue;
 			const b = block as Record<string, unknown>;
-			if (b["type"] === "text" && typeof b["text"] === "string") parts.push(b["text"]);
+			if ((b["type"] === undefined || b["type"] === "text") && typeof b["text"] === "string") parts.push(b["text"]);
 		}
 		return parts.join("");
 	}
 	return "";
+}
+
+/** The text blocks of an Amazon Bedrock Converse answer, or undefined for any other body. */
+function bedrockContent(obj: Record<string, unknown>): unknown[] | undefined {
+	const output = obj["output"];
+	if (output === null || typeof output !== "object") return undefined;
+	const message = (output as Record<string, unknown>)["message"];
+	if (message === null || typeof message !== "object") return undefined;
+	const content = (message as Record<string, unknown>)["content"];
+	return Array.isArray(content) ? content : undefined;
 }
 
 /** Read the response list from fixture JSON: an array, or an object with a `responses` array. */
@@ -131,8 +147,9 @@ export function recordedProviderFromFile(path: string): RecordedProvider {
 	return new RecordedProvider(parseRecordedFixture(fs.readFileSync(path, "utf8"), path));
 }
 
-/** Build a provider from `recorded:<path>`; other names need the provider the operator will configure. */
-export function providerFromSpec(spec: string): ModelProvider {
+/** Build a provider from `recorded:<path>` or a live route name (ollama, openrouter, bedrock). */
+export function providerFromSpec(spec: string, env: Record<string, string | undefined> = process.env): ModelProvider {
 	if (spec.startsWith("recorded:")) return recordedProviderFromFile(spec.slice("recorded:".length));
-	throw new Error(`no provider named '${spec}'. Use recorded:<fixture.json> until the operator names the paid provider and its key.`);
+	if (isLiveRoute(spec)) return new LiveProvider({ env });
+	throw new Error(`no provider named '${spec}'. Use recorded:<fixture.json> or a live route: ollama, openrouter, bedrock.`);
 }

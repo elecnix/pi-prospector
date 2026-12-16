@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { tempDb, type TempDb } from "./helpers.js";
 import { BenchStore } from "../../src/bench/store.js";
 import { RecordedProvider } from "../../src/bench/provider.js";
+import { LiveProvider } from "../../src/bench/live-provider.js";
 import { readWireRecord } from "../../src/sync/wire-store.js";
 import { redactHeaders } from "../../src/bench/wire.js";
 import { renderWriterPrompt } from "../../src/bench/prompt.js";
@@ -154,6 +155,41 @@ describe("BenchStore.callModel", () => {
 		assert.ok(bodies.every((x) => x !== undefined && x.toString("utf8").includes(shared)), "both requests carry the shared prompt");
 		assert.ok(counts.blockBytes < rawRequests, "dedupe must store fewer bytes than the raw requests");
 		assert.ok(rawRequests > 2 * shared.length, "each request body holds the full shared prompt");
+	});
+
+	it("stores a live route exchange and its dedupe hit without the key value", async () => {
+		const key = "invented-live-key-9999";
+		const sent: Array<{ url: string; init: RequestInit }> = [];
+		const answer = "An invented live rewrite.";
+		const provider = new LiveProvider({
+			env: { OLLAMA_ELECNIX_KEY: key },
+			fetch: async (url: string | URL | Request, init?: RequestInit) => {
+				sent.push({ url: String(url), init: init ?? {} });
+				return new Response(JSON.stringify({ choices: [{ message: { content: answer }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 5 } }), { status: 200 });
+			},
+		});
+		await provider.verify!({ ...MODEL, provider: "ollama" });
+		const store = new BenchStore(t.db, provider);
+		const promptSha = await store.registerPrompt("writer", "sys\n\nkeep every fact");
+		const first = await store.callModel({ ...writerCall(promptSha, TEXT), model: { id: "m1", settings: { ...MODEL, provider: "ollama" } }, userPrefixBytes: 5 });
+		assert.equal(first.status, "ok");
+		assert.equal(first.answer, answer);
+		assert.equal(sent.length, 1);
+		assert.equal((sent[0]!.init.headers as Record<string, string>)["authorization"], `Bearer ${key}`);
+		const again = await store.callModel({ ...writerCall(promptSha, TEXT), model: { id: "m1", settings: { ...MODEL, provider: "ollama" } }, userPrefixBytes: 5 });
+		assert.equal(again.cached, true);
+		assert.equal(again.answer, answer);
+		assert.equal(sent.length, 1);
+
+		const attempts = await store.attempts(first.experimentId);
+		const reqBytes = await readWireRecord(t.db, attempts[0]!.request_call_id);
+		const respBytes = await readWireRecord(t.db, attempts[0]!.response_call_id);
+		assert.equal(reqBytes?.toString("utf8"), String(sent[0]!.init.body), "the wire record is the exact body sent");
+		assert.ok(respBytes?.toString("utf8").includes(answer));
+		const tables = [(await t.db.prepare("SELECT COUNT(*) AS n FROM bench_event WHERE detail_json LIKE ? OR run_id LIKE ?").get(`%${key}%`, `%${key}%`)) as { n: number }];
+		assert.equal(tables[0]!.n, 0);
+		for (const body of [reqBytes, respBytes]) assert.ok(!(body?.toString("utf8") ?? "").includes(key), "no wire record carries the key");
+		for (const u of await store.usage(first.experimentId)) assert.ok(!JSON.stringify(u).includes(key));
 	});
 
 	it("withholds credential headers before a wire record is written", () => {

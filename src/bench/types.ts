@@ -27,15 +27,31 @@ export const UsageCounts = Type.Object({
 });
 export type UsageCounts = Static<typeof UsageCounts>;
 
-export const ModelSettings = Type.Object({
-	provider: Type.String(),
-	model: Type.String(),
-	maxTokens: Type.Integer(),
-	effort: Type.Optional(Type.String()),
-	temperature: Type.Optional(Type.Number()),
-	seed: Type.Optional(Type.Integer()),
-	routing: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-});
+export const ModelSettings = Type.Object(
+	{
+		provider: Type.String(),
+		model: Type.String(),
+		maxTokens: Type.Integer(),
+		effort: Type.Optional(Type.String()),
+		temperature: Type.Optional(Type.Number()),
+		seed: Type.Optional(Type.Integer()),
+		routing: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+		/** OpenAI-compatible base URL of a live route; the route default when absent. */
+		baseUrl: Type.Optional(Type.String()),
+		/** Name of the environment variable that holds the route key. Never the key. */
+		keyEnv: Type.Optional(Type.String()),
+		/** AWS region of a Bedrock call. */
+		region: Type.Optional(Type.String()),
+		/** AWS profile name of a Bedrock call. Never a key. */
+		profile: Type.Optional(Type.String()),
+		/** OpenRouter routing restricted to zero-data-retention endpoints. */
+		zeroDataRetention: Type.Optional(Type.Boolean()),
+		/** Put prompt-cache breakpoints on the request body where the route takes them. */
+		cacheBreakpoint: Type.Optional(Type.Boolean()),
+		timeoutSeconds: Type.Optional(Type.Number()),
+	},
+	{ additionalProperties: false },
+);
 export type ModelSettings = Static<typeof ModelSettings>;
 
 export const ProviderResponse = Type.Object({

@@ -43,6 +43,8 @@
     }
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1191.0",
+    "@aws-sdk/credential-providers": "3.1191.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.0.3",
     "tsx": "^4.21.0"

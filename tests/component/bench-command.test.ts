@@ -101,11 +101,54 @@ describe("prospect bench command", () => {
 		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale }), /does not match the expected schema/);
 	});
 
-	it("names the missing paid provider clearly when no recorded fixture is given", async () => {
+	it("refuses a live provider without a budget ceiling, before any call", async () => {
 		const settings = writeFixture(tmp);
-		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as { provider: string };
-		raw.provider = "bedrock";
+		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as Record<string, unknown>;
+		raw["provider"] = "ollama";
 		fs.writeFileSync(settings, JSON.stringify(raw));
-		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale }), /no provider named 'bedrock'/);
+		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale, env: {} }), /needs budgetUsd for a live provider/);
+	});
+
+	it("refuses a live run whose key variable is empty, naming the variable and not a value", async () => {
+		const settings = writeFixture(tmp);
+		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as Record<string, unknown>;
+		raw["provider"] = "ollama";
+		raw["budgetUsd"] = 5;
+		raw["prices"] = ["writer-cheap", "judge-a", "pref-judge"].map((modelId) => ({ modelId, input: 1, cachedInput: 0.1, cacheWrite: 1.25, output: 2 }));
+		(raw["models"] as Array<{ settings: Record<string, unknown> }>).forEach((m) => {
+			m.settings["provider"] = "ollama";
+		});
+		fs.writeFileSync(settings, JSON.stringify(raw));
+		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale, env: {} }), /environment variable OLLAMA_ELECNIX_KEY/);
+	});
+
+	it("rejects a settings file that carries a key value", async () => {
+		const settings = writeFixture(tmp);
+		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as { models: Array<{ settings: Record<string, unknown> }> };
+		raw.models[0]!.settings["apiKey"] = "invented-key-value";
+		fs.writeFileSync(settings, JSON.stringify(raw));
+		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale }), /does not match the expected schema/);
+	});
+
+	it("stops a recorded run at the ceiling in the settings and records the run as stopped_at_budget", async () => {
+		const settings = writeFixture(tmp);
+		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as Record<string, unknown>;
+		raw["budgetUsd"] = 0.0025;
+		raw["prices"] = ["writer-cheap", "judge-a", "pref-judge"].map((modelId) => ({ modelId, input: 1, cachedInput: 0.1, cacheWrite: 1.25, output: 2 }));
+		fs.writeFileSync(settings, JSON.stringify(raw));
+		const provider = new EchoProvider();
+		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { provider, runner, vale }), /stopped_at_budget/);
+		assert.equal(provider.calls, 4, "the ceiling admits the four preference calls of the copy variant and stops before the first writer call");
+		const { openAsyncDatabase } = await import("../../src/db/async-db.js");
+		const { getDbPath } = await import("../../src/config.js");
+		const db = openAsyncDatabase(getDbPath());
+		try {
+			const run = (await db.prepare("SELECT status FROM bench_run WHERE run_id = ?").get("cmd-run-test")) as { status: string };
+			assert.equal(run.status, "stopped_at_budget");
+			const events = (await db.prepare("SELECT COUNT(*) AS n FROM bench_event WHERE kind = 'stopped_at_budget' AND run_id = ?").get("cmd-run-test")) as { n: number };
+			assert.equal(events.n, 1);
+		} finally {
+			await db.close();
+		}
 	});
 });

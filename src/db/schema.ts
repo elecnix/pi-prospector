@@ -756,6 +756,7 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 			error_class TEXT,
 			seconds REAL NOT NULL,
 			started_at TEXT NOT NULL,
+			run_id TEXT,
 			PRIMARY KEY (experiment_id, attempt)
 		);
 		CREATE TABLE IF NOT EXISTS bench_usage (
@@ -776,7 +777,8 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 			label TEXT NOT NULL,
 			sample_id TEXT NOT NULL,
 			created_at TEXT NOT NULL,
-			notes TEXT
+			notes TEXT,
+			status TEXT NOT NULL DEFAULT 'running'
 		);
 		CREATE TABLE IF NOT EXISTS bench_run_variant (
 			run_id TEXT NOT NULL,
@@ -853,6 +855,8 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 			at TEXT NOT NULL
 		);
 	`);
+
+	await addMissingBenchColumns(db);
 
 	// Fold existing proposal_decisions and remediations onto the assertions
 	// relation (issue #73). Idempotent: for an already-migrated DB it is a no-op,
@@ -1222,6 +1226,26 @@ async function addMissingColumns(db: AsyncDatabase): Promise<void> {
 	// column like this one.
 	if (await hasColumn("prompt_registry", "full_hash")) {
 		await db.exec("ALTER TABLE prompt_registry DROP COLUMN full_hash");
+	}
+
+}
+
+/**
+ * Bench columns added after the bench tables first shipped: the run a paid
+ * attempt belongs to, so the budget ceiling can sum what a run has spent, and
+ * the status of each run (running, complete or stopped_at_budget). Runs after
+ * the bench tables exist, because addMissingColumns runs before them.
+ */
+async function addMissingBenchColumns(db: AsyncDatabase): Promise<void> {
+	const hasColumn = async (table: string, column: string): Promise<boolean> => {
+		const rows = (await db.prepare(`PRAGMA table_info(${table})`).all()) as Array<{ name: string; type: string }>;
+		return rows.some((r) => r.name === column);
+	};
+	if (!await hasColumn("bench_attempt", "run_id")) {
+		await db.exec("ALTER TABLE bench_attempt ADD COLUMN run_id TEXT");
+	}
+	if (!await hasColumn("bench_run", "status")) {
+		await db.exec("ALTER TABLE bench_run ADD COLUMN status TEXT NOT NULL DEFAULT 'running'");
 	}
 }
 

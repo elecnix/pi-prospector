@@ -8,11 +8,12 @@ import { openAsyncDatabase } from "../db/async-db.js";
 import { migrate } from "../db/schema.js";
 import { BenchStore, type ModelRef } from "../bench/store.js";
 import { providerFromSpec, type ModelProvider } from "../bench/provider.js";
+import { isLiveRoute } from "../bench/live-provider.js";
 import { runFirstMatrix, FIRST_MATRIX_VARIANTS, type MatrixResult, type MatrixSettings } from "../bench/matrix.js";
 import type { VariantRunner, VariantSpec } from "../bench/variant-runner.js";
 import { ValeCli, type ValeChecker } from "../bench/vale.js";
 import { CommandVariantRunner } from "../bench/command-runner.js";
-import type { ModelSettings } from "../bench/types.js";
+import { ModelSettings } from "../bench/types.js";
 
 /**
  * `/prospect-bench matrix --settings FILE [--provider recorded:FIXTURE] [--out FILE]`:
@@ -25,43 +26,61 @@ import type { ModelSettings } from "../bench/types.js";
  * No private byte belongs in this repository.
  */
 
-export const BenchModelRef = Type.Object({
-	id: Type.String(),
-	settings: Type.Object({
-		provider: Type.String(),
-		model: Type.String(),
-		maxTokens: Type.Integer(),
-		effort: Type.Optional(Type.String()),
-		temperature: Type.Optional(Type.Number()),
-		seed: Type.Optional(Type.Integer()),
-		routing: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-	}),
-});
+export const BenchModelRef = Type.Object(
+	{
+		id: Type.String(),
+		settings: ModelSettings,
+	},
+	{ additionalProperties: false },
+);
 
-export const BenchSettingsFile = Type.Object({
-	runId: Type.String(),
-	label: Type.String(),
-	sampleId: Type.String(),
-	seed: Type.String(),
-	corpusPath: Type.String(),
-	provider: Type.String(),
-	valeConfig: Type.String(),
-	models: Type.Array(BenchModelRef),
-	panel: Type.Array(Type.Object({ name: Type.String(), modelId: Type.String() })),
-	preferenceJudge: Type.Object({ modelId: Type.String() }),
-	panelVersion: Type.String(),
-	variantRunner: Type.Object({
-		bin: Type.String(),
-		bindFlag: Type.String(),
-		moduleOp: Type.String(),
-		variantDir: Type.String(),
-		preludeFiles: Type.Optional(Type.Array(Type.String())),
-	}),
-	variants: Type.Optional(Type.Array(Type.String())),
-	minVotes: Type.Optional(Type.Integer()),
-	bootstrap: Type.Optional(Type.Integer()),
-	perHalf: Type.Optional(Type.Integer()),
-});
+export const BenchPrice = Type.Object(
+	{
+		modelId: Type.String(),
+		input: Type.Number({ minimum: 0 }),
+		cachedInput: Type.Number({ minimum: 0 }),
+		cacheWrite: Type.Number({ minimum: 0 }),
+		output: Type.Number({ minimum: 0 }),
+		effectiveFrom: Type.Optional(Type.String()),
+		source: Type.Optional(Type.String()),
+	},
+	{ additionalProperties: false },
+);
+
+export const BenchSettingsFile = Type.Object(
+	{
+		runId: Type.String(),
+		label: Type.String(),
+		sampleId: Type.String(),
+		seed: Type.String(),
+		corpusPath: Type.String(),
+		provider: Type.String(),
+		valeConfig: Type.String(),
+		models: Type.Array(BenchModelRef),
+		panel: Type.Array(Type.Object({ name: Type.String(), modelId: Type.String() }, { additionalProperties: false })),
+		preferenceJudge: Type.Object({ modelId: Type.String() }, { additionalProperties: false }),
+		panelVersion: Type.String(),
+		variantRunner: Type.Object(
+			{
+				bin: Type.String(),
+				bindFlag: Type.String(),
+				moduleOp: Type.String(),
+				variantDir: Type.String(),
+				preludeFiles: Type.Optional(Type.Array(Type.String())),
+			},
+			{ additionalProperties: false },
+		),
+		variants: Type.Optional(Type.Array(Type.String())),
+		minVotes: Type.Optional(Type.Integer()),
+		bootstrap: Type.Optional(Type.Integer()),
+		perHalf: Type.Optional(Type.Integer()),
+		/** Ceiling in US dollars for the whole run; a live provider needs one. */
+		budgetUsd: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
+		/** USD per million tokens per model id, the prices the ceiling sums with. */
+		prices: Type.Optional(Type.Array(BenchPrice)),
+	},
+	{ additionalProperties: false },
+);
 export type BenchSettingsFile = Static<typeof BenchSettingsFile>;
 
 export interface BenchArgs {
@@ -99,6 +118,8 @@ export interface BenchDeps {
 	provider?: ModelProvider;
 	runner?: VariantRunner;
 	vale?: ValeChecker;
+	/** Environment the live provider reads its key variable from; process.env when absent. */
+	env?: Record<string, string | undefined>;
 }
 
 /** Run the command body with explicit seams; the CLI and tests both call this. */
@@ -108,7 +129,18 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 	const raw: unknown = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
 	if (!Check(BenchSettingsFile, raw)) throw new Error(`bench settings ${settingsPath} does not match the expected schema`);
 	const settingsFile = raw as BenchSettingsFile;
-	const provider = deps.provider ?? providerFromSpec(a.provider ?? settingsFile.provider);
+	const spec = a.provider ?? settingsFile.provider;
+	const provider = deps.provider ?? providerFromSpec(spec, deps.env ?? process.env);
+	if (deps.provider === undefined && isLiveRoute(spec)) {
+		if (settingsFile.budgetUsd === undefined) throw new Error("bench settings needs budgetUsd for a live provider: a paid run stops at its ceiling");
+		for (const m of settingsFile.models) await provider.verify?.(m.settings);
+	}
+	if (settingsFile.budgetUsd !== undefined) {
+		const priced = new Set((settingsFile.prices ?? []).map((p) => p.modelId));
+		for (const m of settingsFile.models) {
+			if (!priced.has(m.id)) throw new Error(`bench settings budgetUsd needs a price row for model '${m.id}'`);
+		}
+	}
 	const runner =
 		deps.runner ??
 		new CommandVariantRunner({
@@ -123,6 +155,10 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 	try {
 		await migrate(db);
 		const store = new BenchStore(db, provider);
+		if (settingsFile.prices !== undefined) {
+			await store.registerPrices(settingsFile.prices.map((p) => ({ modelId: p.modelId, effectiveFrom: p.effectiveFrom ?? "", input: p.input, cachedInput: p.cachedInput, cacheWrite: p.cacheWrite, output: p.output, source: p.source })));
+		}
+		if (settingsFile.budgetUsd !== undefined) store.setBudget(settingsFile.budgetUsd);
 		const wanted = settingsFile.variants;
 		const variants: VariantSpec[] = wanted ? FIRST_MATRIX_VARIANTS.filter((v) => wanted.includes(v.name)) : FIRST_MATRIX_VARIANTS;
 		const settings: MatrixSettings = {
