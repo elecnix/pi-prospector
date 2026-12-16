@@ -49,8 +49,8 @@ export interface SourceLoadOptions {
 	builtinIds?: string[];
 }
 
-/** File names a source directory may carry, tried in order. */
-const SOURCE_FILE_NAMES = ["index.ts", "index.js", "index.mjs"] as const;
+/** File names an extension directory may carry (`<name>/index.{ts,js,mjs}`), tried in order. */
+export const EXTENSION_FILE_NAMES = ["index.ts", "index.js", "index.mjs"] as const;
 
 /** Inputs to {@link resolveSourcePaths}; kept explicit so it is pure/testable. */
 export interface ResolveSourcePathsInput {
@@ -94,7 +94,7 @@ export function discoverSourceNames(dir: string): string[] {
 		return [];
 	}
 	return entries
-		.filter((e) => e.isDirectory() && findSourceFile([dir], e.name) !== undefined)
+		.filter((e) => e.isDirectory() && findExtensionFile([dir], e.name) !== undefined)
 		.map((e) => e.name)
 		.sort();
 }
@@ -111,12 +111,12 @@ export async function loadCustomSources(opts: SourceLoadOptions): Promise<Source
 	const claimedTags = new Map<string, string>(); // tag → name that first claimed it
 
 	for (const name of opts.names) {
-		const bad = invalidSourceName(name);
+		const bad = invalidExtensionName(name);
 		if (bad) {
 			errors.push({ name, message: bad });
 			continue;
 		}
-		const file = findSourceFile(opts.paths, name);
+		const file = findExtensionFile(opts.paths, name);
 		if (!file) {
 			errors.push({ name, message: `no source named '${name}' under ${opts.paths.join(", ")}` });
 			continue;
@@ -158,20 +158,20 @@ export async function loadCustomSources(opts: SourceLoadOptions): Promise<Source
  * A name is one path segment. `path.join` would otherwise resolve `../x` or an
  * absolute path outside every discovery directory, and a config entry would
  * choose which module the loader imports. A source directory is found only
- * below a discovery path.
+ * below a discovery path. The command-extension loader shares this check.
  */
-function invalidSourceName(name: string): string | null {
-	if (name.length === 0) return "source name is empty";
+export function invalidExtensionName(name: string): string | null {
+	if (name.length === 0) return "name is empty";
 	if (name === "." || name === ".." || name.includes("/") || name.includes("\\") || path.isAbsolute(name)) {
-		return `source name '${name}' must be a single directory name, not a path`;
+		return `name '${name}' must be a single directory name, not a path`;
 	}
 	return null;
 }
 
-/** The first `<paths[i]>/<name>/index.{ts,js,mjs}` that exists, or undefined. */
-function findSourceFile(paths: string[], name: string): string | undefined {
+/** The first `<paths[i]>/<name>/index.{ts,js,mjs}` that exists, or undefined. The command-extension loader shares this lookup. */
+export function findExtensionFile(paths: string[], name: string): string | undefined {
 	for (const dir of paths) {
-		for (const fileName of SOURCE_FILE_NAMES) {
+		for (const fileName of EXTENSION_FILE_NAMES) {
 			const candidate = path.join(dir, name, fileName);
 			try {
 				if (fs.statSync(candidate).isFile()) return candidate;

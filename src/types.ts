@@ -129,6 +129,14 @@ export interface ProspectorConfig {
 	 */
 	sourcePaths?: string[];
 	/**
+	 * Extra directories to find a custom command in, ahead of the user
+	 * (~/.pi/agent/prospector/commands) and project (./.prospector/commands)
+	 * conventions. The command loader looks up `<dir>/<name>/index.{ts,js,mjs}`
+	 * for a command named on the `prospect` CLI, and a leading ~ is expanded.
+	 * Built-in command names always win.
+	 */
+	commandPaths?: string[];
+	/**
 	 * Other prospector databases, opened read-only, whose sessions count as primary
 	 * when a secondary source's session is checked for a twin: the same conversation
 	 * recorded by another source. A session with a twin there is stored as a link to it.

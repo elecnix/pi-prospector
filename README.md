@@ -556,6 +556,41 @@ The built-in `PiFileSource`, `ClaudeFileSource`, `CodexFileSource`, `OpenCodeDbS
 
 Reference implementations: [`src/sync/sources/pi/index.ts`](./src/sync/sources/pi/index.ts) (file-based), [`src/sync/sources/codex/index.ts`](./src/sync/sources/codex/index.ts) (a date-organised tree) and [`src/sync/sources/pi-subagent/index.ts`](./src/sync/sources/pi-subagent/index.ts) (nested discovery). Each built-in is one directory under `src/sync/sources/`, the same `index.ts` module shape a custom source exports, and loads through the same loader. The adapter contract is defined in [`src/sync/adapter.ts`](./src/sync/adapter.ts).
 
+### Custom commands (author your own, no rebuild)
+
+Beside the built-in commands, `prospect <name> [args]` looks for a command directory of that name. A command directory can live in its own package, such as a private extension, and leaves the built-in commands unchanged. It holds `index.ts`, `index.js` or `index.mjs`, and its default export is an object:
+
+```typescript
+export default {
+  apiVersion: 1,
+  name: "my-command",          // equals the directory name
+  description: "One sentence shown by prospect help.",
+  async run(args: string, ctx: CommandContext): Promise<number | void> {
+    const store = await ctx.openStore();
+    try {
+      // store.db is the configured database after core migrate; add your own tables.
+      // store.wire.put(record) and store.wire.read(id) use the wire store.
+    } finally {
+      await store.close();
+    }
+  },
+};
+```
+
+`ctx.openStore()` opens the database named by the config `dbPath` (or `PROSPECTOR_DB_PATH`) after the core migration, and returns its `db` handle beside the wire store (`put`, `read`). `ctx.notify(text, level)` sends a notice at `info`, `warning` or `error`; an error sets the exit code to 1. The number the run function returns is the exit code. A thrown error prints `prospect <name>: <message>` and exits 1.
+
+Discovery searches these directories in order:
+
+1. `commandPaths` in `~/.pi/agent/prospector.json` (a leading `~` is expanded)
+2. `./.prospector/commands` in the working directory
+3. `~/.pi/agent/prospector/commands`
+
+```json
+{ "commandPaths": ["~/work/my-commands"] }
+```
+
+A name that matches a built-in command always runs the built-in command. `prospect help` lists loaded extension commands under "Extension commands", and `prospect help <name>` or `prospect <name> --help` prints the description. A load failure prints its reason beside the listing. Extension commands run only through the standalone `prospect` CLI: pi loads only `src/index.ts`, so they add nothing to pi's startup and never become slash commands. Loader: [`src/commands/command-loader.ts`](./src/commands/command-loader.ts).
+
 ### Recorded request and response bodies (the wire store)
 
 A source that logs the bodies its sessions sent and received, such as a gateway's request log, returns them beside its messages in `ParsedSession.wire`. Each entry is a [`WireRecordInsert`](./src/db/wire-queries.ts) with an id, the session, a kind, a chain and the bytes. The sync stores each body once per id, in the same transaction as the messages of its batch.
