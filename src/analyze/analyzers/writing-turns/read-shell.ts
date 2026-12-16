@@ -336,6 +336,10 @@ export function readShellCommand(command: string): ShellReading {
 			if (parts.every((p) => p !== null)) {
 				const via = parts.some((p) => p!.via === "heredoc") ? "heredoc" : "shell_flag";
 				reading.texts.push({ order, kind: "commit_message", field: "message", audience: "person", format: "plain", text: parts.map((p) => p!.text).join("\n\n"), via });
+			} else {
+				// A part read from a file is linked to that file's write, so each
+				// part is recorded on its own rather than joined.
+				for (const m of messages) emitText("commit_message", "message", m, stdin, "plain");
 			}
 		}
 		if (file) emitText("commit_message", "message", file, stdin, "plain");
@@ -445,11 +449,27 @@ export function readShellCommand(command: string): ShellReading {
 	const readPython = (part: readonly ShellWord[], heredoc: number): void => {
 		const body = heredocText(heredoc);
 		if (body === null) return;
-		const dash = part.findIndex((w) => w.text === "-");
-		if (dash < 0) return;
-		const args = part
-			.slice(dash + 1)
-			.filter((w) => w.redirect === null && heredocIndexOf(w) === null && !w.text.startsWith("-"))
+		// The heredoc is the program when Python names no script, or names `-`.
+		// A script file, `-c` or `-m` makes the heredoc that program's data.
+		const operands: ShellWord[] = [];
+		for (let k = 1; k < part.length; k++) {
+			if (part[k]!.redirect !== null) {
+				k++;
+				continue;
+			}
+			if (heredocIndexOf(part[k]!) === null) operands.push(part[k]!);
+		}
+		let k = 0;
+		for (; k < operands.length; k++) {
+			const t = operands[k]!.text;
+			if (/^-[A-Za-z]*[cm]$/.test(t)) return;
+			if (t === "-" || !t.startsWith("-")) break;
+			if (t === "-W" || t === "-X") k++;
+		}
+		if (operands[k] !== undefined && operands[k]!.text !== "-") return;
+		const args = operands
+			.slice(k + 1)
+			.filter((w) => !w.text.startsWith("-"))
 			.map((w) => keyOf(w.text));
 		const script = readPythonScript(body);
 		const jsonTarget = args[0] ?? script.paths.find((p) => p.path.endsWith(".json"))?.path ?? null;

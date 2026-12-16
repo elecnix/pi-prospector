@@ -145,6 +145,7 @@ describe("readShellCommand: gh", () => {
 		assert.deepEqual(sent(`env -u PAGER GH_HOST=example.com gh pr comment 1 --body "Done."`), [["pr_comment", "Done."]]);
 		assert.deepEqual(sent(`timeout --signal=KILL 30s git commit -m "fix: retries"`), [["commit_message", "fix: retries"]]);
 		assert.deepEqual(sent(`sudo -Eu builder gh pr create --title "fix: retries"`), [["pr_title", "fix: retries"]]);
+		assert.deepEqual(sent(`sudo -ubuilder gh pr create --title "fix: retries"`), [["pr_title", "fix: retries"]]);
 	});
 
 	it("reads a body file named in a backtick substitution inside double quotes", () => {
@@ -190,6 +191,12 @@ describe("readShellCommand: git", () => {
 	it("reads -am, global options, and a heredoc on standard input", () => {
 		assert.equal(readShellCommand(`git -C /repo commit -am "docs: typo"`).texts[0]!.text, "docs: typo");
 		assert.deepEqual(sent(`GIT_EDITOR=false git commit -F - <<'EOF'\nfeat: retries\n\n${PROSE}\nEOF`, "via"), [["commit_message", "heredoc"]]);
+	});
+
+	it("reads a message sent from a file through -m, beside a literal one", () => {
+		const r = readShellCommand(`git commit -m "fix: retries" -m "$(cat /tmp/body.txt)"`);
+		assert.deepEqual(r.texts.map((t) => [t.kind, t.text]), [["commit_message", "fix: retries"]]);
+		assert.deepEqual(r.consumers.map((c) => [c.key, c.reader.as === "text" ? c.reader.kind : ""]), [["/tmp/body.txt", "commit_message"]]);
 	});
 
 	it("reads -F with a path as a consumer and skips --amend --no-edit", () => {
@@ -512,6 +519,20 @@ describe("readPythonScript", () => {
 		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps({"title": "debug"}))\nopen(p, "w").write(json.dumps({"title": "Real"}))`).payload, { title: "Real" });
 	});
 
+	it("records two replacements that share their new text", () => {
+		const r = readPythonScript(`s = open(p).read()\nnew = "Updated text."\ns = s.replace("First old.", new)\ns = s.replace("Second old.", new)`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => [text, replaces]), [["Updated text.", "First old."], ["Updated text.", "Second old."]]);
+	});
+
+	it("leaves docstrings and other bare string statements out of the bodies", () => {
+		const r = readPythonScript(`"""Rewrites the body."""\ndef rep(a, b):\n    """Replace one passage."""\n    pass\nopen(p, "w").write(\n    """${PROSE}"""\n)`);
+		assert.deepEqual(r.bodies.map((b) => b.text), [PROSE]);
+	});
+
+	it("reads only the top-level fields of the dumped object", () => {
+		assert.deepEqual(readPythonScript(`import json\njson.dump({"title": "Fix", "items": [{"body": "step 1"}], "meta": {"text": "x"}}, f)`).payload, { title: "Fix" });
+	});
+
 	it("lists the path literals the script names", () => {
 		assert.deepEqual(readPythonScript(`p = '/tmp/x/body.md'\nq = "docs/guide.md"\nr = "not a path"`).paths.map((p) => p.path), ["/tmp/x/body.md", "docs/guide.md"]);
 	});
@@ -528,6 +549,12 @@ describe("readShellCommand: Python heredocs", () => {
 		const edit = `python3 - <<'PY'\np = '/tmp/pr/body.md'\ns = open(p).read()\ns = s.replace("Retries forever.", "Retries three times.")\nopen(p, 'w').write(s)\nPY`;
 		const all = texts(bash(edit), bash(`gh pr edit 4 --body-file /tmp/pr/body.md`));
 		assert.deepEqual(all.map((t) => [t.kind, t.text, t.replaces]), [["pr_body", "Retries three times.", "Retries forever."]]);
+	});
+
+	it("reads a script that Python takes from standard input without a dash", () => {
+		const command = `payload=$(mktemp) && python3 <<'PY'\nimport json\njson.dump({"title": "Retries never stop"}, open("/tmp/t.json", "w"))\nPY\nmcporter call linear save_issue --args "$(cat /tmp/t.json)"`;
+		assert.deepEqual(texts(bash(command)).map((t) => t.kind), ["ticket_title"]);
+		assert.deepEqual(readShellCommand(`python3 tool.py <<'EOF'\n{"title": "Not a script"}\nEOF`).writes, []);
 	});
 
 	it("gives each passage the file named before it, so an edit of a code file is not prose", () => {

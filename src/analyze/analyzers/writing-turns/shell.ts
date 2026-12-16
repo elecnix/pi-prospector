@@ -434,6 +434,20 @@ const WRAPPERS: Readonly<Record<string, { valued: readonly string[]; operands: n
 	builtin: { valued: [], operands: 0 },
 };
 
+/**
+ * Whether an option's value is the next word. In a cluster of short options
+ * the first one that takes a value takes the rest of the cluster, so `-Eu`
+ * takes the next word and `-uroot` carries its value.
+ */
+function takesNextWord(option: string, valued: readonly string[]): boolean {
+	if (valued.includes(option)) return true;
+	if (!/^-[A-Za-z]/.test(option) || option.startsWith("--")) return false;
+	for (let k = 1; k < option.length; k++) {
+		if (valued.includes(`-${option[k]}`)) return k === option.length - 1;
+	}
+	return false;
+}
+
 /** An assignment word: `NAME=value`. */
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 
@@ -466,9 +480,7 @@ export function splitStatement(words: readonly ShellWord[]): { assignments: Arra
 				const option = words[i]!.text;
 				i++;
 				if (option === "--") break;
-				// `-Eu root`: in a cluster of short options, the last one may take the value.
-				const cluster = /^-[A-Za-z]{2,}$/.test(option) && wrapper.valued.includes(`-${option.slice(-1)}`);
-				if (wrapper.valued.includes(option) || cluster) i++;
+				if (takesNextWord(option, wrapper.valued)) i++;
 			}
 			i += wrapper.operands;
 			continue;

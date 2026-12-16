@@ -124,10 +124,15 @@ export function readPythonScript(src: string): PythonReading {
 	// by key before the dump. As in Python, a later assignment wins.
 	const fields: Record<string, string> = {};
 	const assigned: Array<{ name: string; ref: string; at: number }> = [];
+	// Only the object's own fields: a key inside a nested dict or list is not one.
 	const readObject = (span: string, offset: number): void => {
-		for (const m of span.matchAll(new RegExp(`__S(\\d+)__\\s*:\\s*${REF}`, "g"))) assigned.push({ name: lit(m[1]!).value, ref: m[2]!, at: offset + m.index });
+		for (const m of span.matchAll(new RegExp(`__S(\\d+)__\\s*:\\s*${REF}`, "g"))) {
+			if (depthAt(span, m.index) === 1) assigned.push({ name: lit(m[1]!).value, ref: m[2]!, at: offset + m.index });
+		}
 		if (/^dict\s*\(/.test(span)) {
-			for (const m of span.matchAll(new RegExp(`[(,]\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*${REF}`, "g"))) assigned.push({ name: m[1]!, ref: m[2]!, at: offset + m.index });
+			for (const m of span.matchAll(new RegExp(`[(,]\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*${REF}`, "g"))) {
+				if (depthAt(span, m.index + 1) === 1) assigned.push({ name: m[1]!, ref: m[2]!, at: offset + m.index });
+			}
 		}
 	};
 	const dumps = [...code.matchAll(/\bjson\.(dumps?)\s*\(\s*/g)].map((m) => ({
@@ -161,10 +166,13 @@ export function readPythonScript(src: string): PythonReading {
 	const payload = Object.keys(fields).length > 0 ? fields : null;
 
 	const replacements: Array<{ text: string; replaces: string; at: number }> = [];
-	const pair = (a: string, b: string, at: number): void => {
+	// Two patterns can match one call; the end of its arguments names the call.
+	const paired = new Set<number>();
+	const pair = (a: string, b: string, at: number, end: number): void => {
 		const old = literalAt(a, at);
 		const now = literalAt(b, at);
-		if (old === undefined || now === undefined || used.has(now)) return;
+		if (old === undefined || now === undefined || paired.has(end)) return;
+		paired.add(end);
 		used.add(old);
 		used.add(now);
 		replacements.push({ text: literals[now]!.value, replaces: literals[old]!.value, at });
@@ -193,17 +201,17 @@ export function readPythonScript(src: string): PythonReading {
 		if (/\.replace\s*\(/.test(end < 0 ? rest : rest.slice(0, end))) helpers.add(m[2]!);
 	}
 	for (const m of code.matchAll(new RegExp(`(?:\\b([A-Za-z_][A-Za-z0-9_]*)|(\\.read(?:_text)?\\s*\\([^()\\n]*\\)))\\s*\\.replace\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
-		if (m[2] !== undefined || fileText.has(m[1]!)) pair(m[3]!, m[4]!, m.index);
+		if (m[2] !== undefined || fileText.has(m[1]!)) pair(m[3]!, m[4]!, m.index, m.index + m[0].length);
 	}
 	for (const m of code.matchAll(new RegExp(`(?<![.\\w])([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
-		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index);
+		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index, m.index + m[0].length);
 	}
 	// A list of `(old, new)` pairs fed to such a `.replace`: a pair is a tuple
 	// that opens a list or follows another item, never the arguments of a call
 	// such as `open(path, "w")`.
 	const editsFileText = helpers.size > 0 || [...code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.replace\s*\(/g)].some((m) => fileText.has(m[1]!));
 	if (editsFileText) {
-		for (const m of code.matchAll(/[[(,]\s*\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*\)/g)) pair(`__S${m[1]}__`, `__S${m[2]}__`, m.index);
+		for (const m of code.matchAll(/[[(,]\s*\(\s*__S(\d+)__\s*,\s*__S(\d+)__\s*\)/g)) pair(`__S${m[1]}__`, `__S${m[2]}__`, m.index, m.index + m[0].length);
 	}
 
 	const at = new Map<number, number>();
@@ -217,7 +225,13 @@ export function readPythonScript(src: string): PythonReading {
 
 	const bodies: Array<{ text: string; at: number }> = [];
 	literals.forEach((l, n) => {
-		if (l.triple && !used.has(n)) bodies.push({ text: l.value, at: at.get(n) ?? 0 });
+		if (!l.triple || used.has(n)) return;
+		const pos = at.get(n) ?? 0;
+		// A string that stands alone as a statement, such as a docstring, is never written.
+		const lineStart = code.lastIndexOf("\n", pos - 1) + 1;
+		const lineEnd = code.indexOf("\n", pos);
+		const alone = code.slice(lineStart, lineEnd < 0 ? code.length : lineEnd).trim() === `__S${n}__` && depthAt(code, pos) === 0;
+		if (!alone) bodies.push({ text: l.value, at: pos });
 	});
 	const readsFile = /\.read(?:_text|lines)?\s*\(/.test(code);
 	return { payload, replacements, bodies, paths, readsFile };
@@ -240,4 +254,15 @@ function objectAt(code: string, start: number): string | null {
 		else if (ch === closer && --depth === 0) return code.slice(start, i + 1);
 	}
 	return null;
+}
+
+/** How many brackets are open at a point of a script whose literals are placeholders. */
+function depthAt(code: string, index: number): number {
+	let depth = 0;
+	for (let i = 0; i < index; i++) {
+		const ch = code[i];
+		if (ch === "{" || ch === "(" || ch === "[") depth++;
+		else if (ch === "}" || ch === ")" || ch === "]") depth--;
+	}
+	return depth;
 }
