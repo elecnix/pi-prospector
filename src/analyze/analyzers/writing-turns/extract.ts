@@ -192,7 +192,8 @@ export function isProseLike(text: string): boolean {
 	// Outside an HTML page, a tag inside Markdown code is quoted, not markup, so code goes first.
 	const normalized = text.replace(/\r\n?/g, "\n");
 	const page = looksLikeHtml(normalized);
-	const outside = page ? normalized : dropFences(normalized).text.replace(/(`+)(?!`)[^\n]*?[^`]\1(?!`)/g, "code");
+	// A code span keeps its length, so a sentence that quotes code still counts as long as it reads.
+	const outside = page ? normalized : dropFences(normalized).text.replace(/(`+)(?!`)[^\n]*?[^`]\1(?!`)/g, (span) => "x".repeat(span.length));
 	const marked = page || HTML_BLOCK_MARKUP.test(outside);
 	const prose = dropFences(marked ? htmlText(outside).text : outside).text;
 	if (looksLikeCode(prose)) return false;

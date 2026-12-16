@@ -375,6 +375,7 @@ describe("isProseLike and looksLikeCode", () => {
 
 	it("reads Markdown that quotes HTML tags in code spans as Markdown", () => {
 		assert.equal(isProseLike("Wrap the sample in a `<pre>` element. Add the closing `</pre>` tag after the code. That keeps spacing."), true);
+		assert.equal(isProseLike("Run `npm run typecheck --workspace api`. Then run `npm test --workspace api`."), true);
 	});
 
 	it("counts a sentence of 25 characters, and one that quotes a sentence inside it", () => {
