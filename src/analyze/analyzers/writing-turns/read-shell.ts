@@ -428,6 +428,8 @@ export function readShellCommand(command: string): ShellReading {
 		// mcporter reads a value that starts with `@` from the file it names.
 		const argsValue = (w: ShellWord): Value => (w.text.startsWith("@") ? fileValue({ ...w, text: w.text.slice(1) }) : valueOf(w));
 		const pairs: Record<string, unknown> = {};
+		// Where each pair's value came from: the command line, or a heredoc it reads.
+		const pairVia = new Map<string, ShellText["via"]>();
 		for (let k = from; k < words.length; k++) {
 			const w = words[k]!;
 			if (w.text === "--args" && words[k + 1]) {
@@ -450,6 +452,7 @@ export function readShellCommand(command: string): ShellReading {
 			const known = textOf(value);
 			if (known) {
 				pairs[pair[1]!] = known.text;
+				pairVia.set(pair[1]!, known.via);
 				continue;
 			}
 			if (value.source !== "file") continue;
@@ -459,7 +462,8 @@ export function readShellCommand(command: string): ShellReading {
 		}
 		if (Object.keys(pairs).length > 0) {
 			for (const t of read(pairs)) {
-				reading.texts.push({ order, kind: t.kind, field: t.field, audience: t.audience, format: t.format, text: t.value, via: "shell_flag" });
+				const via = pairVia.get(t.field.split(/[.[]/)[0]!) ?? "shell_flag";
+				reading.texts.push({ order, kind: t.kind, field: t.field, audience: t.audience, format: t.format, text: t.value, via });
 			}
 		}
 	};

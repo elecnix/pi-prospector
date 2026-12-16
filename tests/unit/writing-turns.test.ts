@@ -80,6 +80,10 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("closes a heredoc only at a line that is exactly its delimiter", () => {
+		assert.deepEqual(splitHeredocs("cat <<'EOF'\nline one\nEOF \nline two\nEOF").heredocs.map((h) => h.body), ["line one\nEOF \nline two"]);
+	});
+
 	it("reads << inside arithmetic as a shift, not a heredoc", () => {
 		for (const shift of ["echo $((1 << 2))", "(( n = 1 << 2 ))", `echo "$((1 << 2))"`]) {
 			const { skeleton, heredocs } = splitHeredocs(`${shift}\ngh pr create --title "Fix retries" --body done`);
@@ -378,6 +382,11 @@ describe("isProseLike and looksLikeCode", () => {
 		assert.equal(isProseLike("Run `npm run typecheck --workspace api`. Then run `npm test --workspace api`."), true);
 	});
 
+	it("counts sentences that end inside emphasis or with an ellipsis", () => {
+		assert.equal(isProseLike("**The retry loop now stops after three attempts.** *Each attempt waits twice as long as the one before.*"), true);
+		assert.equal(isProseLike("The retry loop now stops after three attempts... Each attempt waits twice as long as the one before…"), true);
+	});
+
 	it("counts a sentence of 25 characters, and one that quotes a sentence inside it", () => {
 		assert.equal(isProseLike('Fix the retry loop twice. The tool prints "done." and exits.'), true);
 	});
@@ -419,6 +428,11 @@ describe("findWritingTexts", () => {
 			exchange("str_replace_based_edit_tool", { command: "create", path: "/repo/docs/guide.md", file_text: PROSE }),
 		);
 		assert.deepEqual(all.map((t) => [t.via, t.field, t.path, t.replaces]), [["file_edit", "new_str", "/repo/README.md", "Old passage."], ["file_edit", "new_str", "/repo/README.md", null], ["file_write", "file_text", "/repo/docs/guide.md", null]]);
+	});
+
+	it("labels an mcporter argument by where its value came from", () => {
+		const all = texts(bash(`mcporter call linear.save_comment issueId=ENG-12 body="$(cat <<'EOF'\n${PROSE}\nEOF\n)"`), bash(`mcporter call linear.save_comment issueId=ENG-13 body="Shipped in v2."`));
+		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["ticket_comment", "heredoc"], ["ticket_comment", "shell_flag"]]);
 	});
 
 	it("reads a git message or message file attached to a flag or a flag cluster", () => {
@@ -664,6 +678,11 @@ describe("readPythonScript", () => {
 		assert.deepEqual(readPythonScript(script).paths.map((p) => p.path), ["body.md"]);
 		const all = texts(bash(`python3 - /tmp/x <<'PY'\n${script}\nPY`), bash(`gh pr create --title "fix: retries" --body-file /tmp/x/body.md`));
 		assert.deepEqual(all.map((t) => [t.kind, t.via]), [["pr_body", "script_literal"], ["pr_title", "shell_flag"]]);
+	});
+
+	it("reads a script whose own names look like the reader's placeholders", () => {
+		const r = readPythonScript(`import json\n__S1__ = "Real title."\njson.dump({"title": __S1__, "body": __S9__}, open("/tmp/x.json", "w"))`);
+		assert.deepEqual(r.payload, { title: "Real title." });
 	});
 
 	it("binds a name only in an assignment, never in a keyword argument or a default", () => {

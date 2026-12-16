@@ -170,7 +170,7 @@ export function splitHeredocs(command: string): { skeleton: string; heredocs: He
 			while (i < lines.length) {
 				const raw = lines[i]!;
 				const cmp = h.stripTabs ? raw.replace(/^\t+/, "") : raw;
-				if (cmp.trimEnd() === h.delimiter) {
+				if (cmp === h.delimiter) {
 					i++;
 					break;
 				}

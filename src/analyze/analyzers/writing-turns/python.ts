@@ -55,6 +55,9 @@ export function pythonLiterals(src: string): { code: string; literals: PythonLit
 		const startsWord = i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]!);
 		if ((quote !== '"' && quote !== "'") || (prefix !== "" && !startsWord)) {
 			code += ch;
+			// A name of the script's own that starts like a placeholder gets one more `_`,
+			// so `__S5__` reads as `__S_5__` and never as literal 5.
+			if (ch === "S" && code.endsWith("__S")) code += "_";
 			continue;
 		}
 		const raw = /r/i.test(prefix);
