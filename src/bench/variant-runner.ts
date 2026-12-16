@@ -6,6 +6,25 @@ export interface ExternCall {
 	arg: unknown;
 }
 
+/** Holds reply lines until every earlier request has its answer, so stdout keeps the request order. */
+export class ReplyOrderer {
+	private next = 1;
+	private readonly ready = new Map<number, string>();
+	/** Add the reply to request `id`; returns the lines now ready to write, in request order. */
+	push(id: number, line: string): string[] {
+		this.ready.set(id, line);
+		const out: string[] = [];
+		for (;;) {
+			const nextLine = this.ready.get(this.next);
+			if (nextLine === undefined) break;
+			this.ready.delete(this.next);
+			out.push(nextLine);
+			this.next++;
+		}
+		return out;
+	}
+}
+
 /** One extern call per line, in the form the variant runner's host protocol gives. */
 export function encodeExternCall(call: ExternCall): string {
 	return JSON.stringify({ extern: call.extern, arg: call.arg }) + "\n";

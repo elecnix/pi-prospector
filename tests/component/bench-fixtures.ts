@@ -43,7 +43,9 @@ export class OfflineProvider implements ModelProvider {
 				: JSON.stringify({ better: b.length <= a.length ? "B" : "A", reason: "shorter" });
 			usage = { prompt_tokens: 400, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 300 } };
 		} else {
-			text = req.user.slice(req.user.lastIndexOf("\n\n") + 2).replaceAll("very ", "");
+			const marker = "-----\n\n";
+			const at = req.user.lastIndexOf(marker);
+			text = (at >= 0 ? req.user.slice(at + marker.length) : req.user).replaceAll("very ", "");
 			usage = { prompt_tokens: 500, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 350 }, cost: 0.0005 };
 		}
 		return { status: text.trim() ? "ok" : "empty", httpStatus: 200, error: null, finishReason: "stop", text, rawBody: JSON.stringify({ text, usage }), requestBody, usage };

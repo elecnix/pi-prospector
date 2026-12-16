@@ -9,6 +9,7 @@ export const RecipeKey = Type.Object({
 	variant_id: Type.String(),
 	prompt_sha256: Type.String(),
 	model_id: Type.String(),
+	settings_hash: Type.String(),
 	input_text_sha256: Type.String(),
 	input_render_sha256: Type.String(),
 	draw: Type.Integer(),

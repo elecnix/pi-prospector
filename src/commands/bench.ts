@@ -116,7 +116,7 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 			variantDir: settingsFile.variantRunner.variantDir.replace(/^~/, process.env["HOME"] ?? "~"),
 			preludeFiles: settingsFile.variantRunner.preludeFiles,
 		});
-	const vale = deps.vale ?? new ValeCli({ configPath: settingsFile.valeConfig });
+	const vale = deps.vale ?? new ValeCli({ configPath: settingsFile.valeConfig.replace(/^~/, process.env["HOME"] ?? "~") });
 	const db = openAsyncDatabase(getDbPath());
 	try {
 		await migrate(db);

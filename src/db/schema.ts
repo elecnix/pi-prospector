@@ -804,6 +804,7 @@ async function migrateSchema(db: AsyncDatabase): Promise<void> {
 			variant_id TEXT NOT NULL,
 			text_sha256 TEXT NOT NULL,
 			experiment_id TEXT NOT NULL,
+			pref_experiment_id TEXT,
 			rewrite_sha256 TEXT NOT NULL,
 			words_in INTEGER NOT NULL,
 			words_out INTEGER NOT NULL,

@@ -3,7 +3,11 @@ import type { AsyncDatabase } from "../db/async-db.js";
 
 export const WITHHELD_HEADERS = new Set(["authorization", "x-api-key", "x-amz-security-token", "cookie", "set-cookie"]);
 
-/** Replace credential headers with `[withheld]` before anything stores or logs them. */
+/**
+ * Replace credential headers with `[withheld]` before any header map is logged.
+ * Wire bodies come from `buildRequestBody`, which encodes model, settings,
+ * prompt and text only, so no request or response body carries a credential.
+ */
 export function redactHeaders(headers: Record<string, string>): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const [k, v] of Object.entries(headers)) out[k] = WITHHELD_HEADERS.has(k.toLowerCase()) ? "[withheld]" : v;
@@ -28,7 +32,7 @@ export function wireIds(callId: string): WireRef {
 	return { requestCallId: `${callId}:request`, responseCallId: `${callId}:response` };
 }
 
-/** Store the exact request and response bytes of one attempt, each as its own record of the chain. */
+/** Store the exact request and response bytes of one attempt, each as its own record of the chain. Bodies hold no headers and no credential. */
 export async function recordExchange(db: AsyncDatabase, exchange: WireExchange): Promise<WireRef> {
 	const ids = wireIds(exchange.callId);
 	const base = { session_id: exchange.experimentId, source: "bench", chain: exchange.chain, timestamp: exchange.timestamp };

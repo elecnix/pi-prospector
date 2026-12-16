@@ -20,8 +20,8 @@ const MODEL: ModelSettings = { provider: "openrouter", model: "invented-model", 
 const MODEL_REF = { id: "m1", settings: MODEL };
 const TEXT = "An invented text with a very simple sentence.";
 
-function writerCall(promptSha: string, text: string, draw = 0) {
-	const r = renderWriterPrompt({ system: "sys", staticInstructions: "keep every fact", text });
+function writerCall(promptSha: string, text: string, draw = 0, staticInstructions = "keep every fact") {
+	const r = renderWriterPrompt({ system: "sys", staticInstructions, text });
 	return {
 		kind: "write" as const,
 		variantId: "v-test",
@@ -80,6 +80,20 @@ describe("BenchStore.callModel", () => {
 		assert.ok(events.some((e) => e.kind === "dedupe_hit" && e.experiment_id === first.experimentId));
 	});
 
+	it("treats new model settings under the same model id as a new recipe", async () => {
+		const provider = new RecordedProvider([{ text: "first", usage: { prompt_tokens: 10, completion_tokens: 1 } }, { text: "second", usage: { prompt_tokens: 10, completion_tokens: 1 } }]);
+		const store = new BenchStore(t.db, provider);
+		const promptSha = await store.registerPrompt("writer", "sys\n\nkeep every fact");
+		const call = (maxTokens: number) => ({ ...writerCall(promptSha, TEXT), model: { id: "m1", settings: { ...MODEL, maxTokens } } });
+		const a = await store.callModel(call(1000));
+		const b = await store.callModel(call(2000));
+		assert.notEqual(a.experimentId, b.experimentId);
+		assert.equal(provider.calls, 2);
+		const again = await store.callModel(call(1000));
+		assert.equal(again.cached, true);
+		assert.equal(again.answer, "first");
+	});
+
 	it("treats a new text, a new draw and a new prompt as new recipes", async () => {
 		const provider = new RecordedProvider([
 			{ text: "one", usage: { prompt_tokens: 10, completion_tokens: 1 } },
@@ -128,17 +142,18 @@ describe("BenchStore.callModel", () => {
 			{ text: "r2", usage: { prompt_tokens: 100, completion_tokens: 1 } },
 		]);
 		const store = new BenchStore(t.db, provider);
-		const sha = await store.registerPrompt("writer", shared);
-		const a = await store.callModel(writerCall(sha, "Text one is here and is long enough."));
-		const b = await store.callModel(writerCall(sha, "Text two is here and is long enough."));
+		const sha = await store.registerPrompt("writer", `sys\n\n${shared}`);
+		const a = await store.callModel(writerCall(sha, "Text one is here and is long enough.", 0, shared));
+		const b = await store.callModel(writerCall(sha, "Text two is here and is long enough.", 0, shared));
 		assert.equal(a.status, "ok");
 		assert.equal(b.status, "ok");
 		const counts = await store.wireCounts();
-		const reqBytes = counts.recordBytes * 0.5;
 		assert.ok(counts.blocks < counts.records, "blocks must be fewer than records");
-		assert.ok(reqBytes >= 0);
-		const rawRequests = (await Promise.all((await store.attempts(a.experimentId)).concat(await store.attempts(b.experimentId)).map((x) => readWireRecord(t.db, x.request_call_id)))).reduce((s, x) => s + (x?.length ?? 0), 0);
+		const bodies = await Promise.all((await store.attempts(a.experimentId)).concat(await store.attempts(b.experimentId)).map((x) => readWireRecord(t.db, x.request_call_id)));
+		const rawRequests = bodies.reduce((s, x) => s + (x?.length ?? 0), 0);
+		assert.ok(bodies.every((x) => x !== undefined && x.toString("utf8").includes(shared)), "both requests carry the shared prompt");
 		assert.ok(counts.blockBytes < rawRequests, "dedupe must store fewer bytes than the raw requests");
+		assert.ok(rawRequests > 2 * shared.length, "each request body holds the full shared prompt");
 	});
 
 	it("withholds credential headers before a wire record is written", () => {

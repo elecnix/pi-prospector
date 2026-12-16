@@ -15,6 +15,8 @@ import {
 	winnerFromVerdict,
 } from "../../src/bench/prompt.js";
 import { hitRate, normalizeUsage, uncachedInputTokens } from "../../src/bench/usage.js";
+import { parseRecordedFixture } from "../../src/bench/provider.js";
+import { ReplyOrderer } from "../../src/bench/variant-runner.js";
 import { summarizeVale } from "../../src/bench/vale.js";
 import { selectSample } from "../../src/bench/sample.js";
 import { buildRunnerArgs, encodeExternCall, parseExternResult } from "../../src/bench/variant-runner.js";
@@ -43,6 +45,14 @@ describe("hash", () => {
 		assert.notEqual(id, recipeId({ ...base, draw: 1 }));
 		assert.notEqual(id, recipeId({ ...base, input_text_sha256: "t2" }));
 		assert.match(id, /^[0-9a-f]{64}$/);
+	});
+
+	it("rejects values JSON cannot encode instead of returning undefined or colliding", () => {
+		assert.throws(() => canonicalJson(undefined), /unsupported value/);
+		assert.throws(() => canonicalJson(() => 1), /unsupported value/);
+		assert.throws(() => canonicalJson(Number.NaN), /unsupported number/);
+		assert.throws(() => canonicalJson([1, undefined]), /unsupported value/);
+		assert.equal(canonicalJson({ a: 1, b: undefined }), '{"a":1}');
 	});
 
 	it("hashes text and bytes with sha256", () => {
@@ -157,9 +167,33 @@ describe("usage normalization", () => {
 		assert.ok(Math.abs(hitRate(u) - 0.6) < 1e-9);
 	});
 
+	it("reads Anthropic-shaped usage under another provider name", () => {
+		const u = normalizeUsage("anthropic-vertex", { usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 50 } });
+		assert.deepEqual(u, { inputTokens: 150, cacheReadTokens: 50, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, costUsdReported: null });
+	});
+
 	it("returns zeros for missing usage", () => {
 		assert.deepEqual(normalizeUsage("openrouter", null), { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0, costUsdReported: null });
 		assert.equal(hitRate(normalizeUsage("openrouter", null)), 0);
+	});
+});
+
+describe("recorded fixture parsing", () => {
+	it("accepts an array or an object with responses and names the file on a bad shape", () => {
+		assert.equal(parseRecordedFixture('[{"text":"a"}]', "f.json").length, 1);
+		assert.equal(parseRecordedFixture('{"responses":[{"text":"a"}]}', "f.json").length, 1);
+		assert.throws(() => parseRecordedFixture("null", "f.json"), /f\.json must hold an array of responses/);
+		assert.throws(() => parseRecordedFixture('"text"', "f.json"), /must hold an array of responses/);
+	});
+});
+
+describe("ReplyOrderer", () => {
+	it("releases lines only once every earlier request has its reply", () => {
+		const o = new ReplyOrderer();
+		assert.deepEqual(o.push(2, "two\n"), []);
+		assert.deepEqual(o.push(1, "one\n"), ["one\n", "two\n"]);
+		assert.deepEqual(o.push(4, "four\n"), []);
+		assert.deepEqual(o.push(3, "three\n"), ["three\n", "four\n"]);
 	});
 });
 

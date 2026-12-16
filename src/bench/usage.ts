@@ -16,8 +16,9 @@ function obj(v: unknown): Record<string, unknown> {
 export function normalizeUsage(provider: string, raw: unknown): UsageCounts {
 	const usage = obj(obj(raw)["usage"]);
 	const empty: UsageCounts = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0, costUsdReported: null };
-	if (provider === "anthropic" || provider === "bedrock") {
-		const anthropicShape = "input_tokens" in usage || "output_tokens" in usage || "cache_read_input_tokens" in usage;
+	const anthropicShape = "input_tokens" in usage || "output_tokens" in usage || "cache_read_input_tokens" in usage;
+	const bedrockShape = !anthropicShape && ("inputTokens" in usage || "outputTokens" in usage) && !("prompt_tokens" in usage);
+	if (provider === "anthropic" || provider === "bedrock" || anthropicShape || bedrockShape) {
 		const cacheRead = anthropicShape ? num(usage["cache_read_input_tokens"]) : num(usage["cacheReadInputTokens"]);
 		const cacheWrite = anthropicShape ? num(usage["cache_creation_input_tokens"]) : num(usage["cacheWriteInputTokens"]);
 		const uncached = anthropicShape ? num(usage["input_tokens"]) : num(usage["inputTokens"]);

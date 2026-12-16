@@ -83,6 +83,7 @@ export class CommandVariantRunner implements VariantRunner {
 	private serve(socket: net.Socket, ctx: VariantContext): void {
 		let buffer = "";
 		socket.setEncoding("utf8");
+		socket.on("error", () => {});
 		socket.on("data", (chunk: string) => {
 			buffer += chunk;
 			let nl: number;
@@ -90,7 +91,9 @@ export class CommandVariantRunner implements VariantRunner {
 				const line = buffer.slice(0, nl);
 				buffer = buffer.slice(nl + 1);
 				if (!line.trim()) continue;
-				void this.handleLine(line, ctx).then((reply) => socket.write(JSON.stringify(reply) + "\n"));
+				void this.handleLine(line, ctx).then((reply) => {
+					if (!socket.destroyed) socket.write(JSON.stringify(reply) + "\n");
+				});
 			}
 		});
 	}

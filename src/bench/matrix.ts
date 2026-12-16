@@ -239,6 +239,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 				variant_id: variant.name,
 				text_sha256: originalSha,
 				experiment_id: writeExperiment ?? `untouched:${sha256Hex(canonicalJson({ variant: variant.name, text: originalSha }))}`,
+				pref_experiment_id: prefRes.experimentId,
 				rewrite_sha256: textSha256(rewrite),
 				words_in: words(row.text),
 				words_out: words(rewrite),
@@ -345,7 +346,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 	const usage = await store.usageForRun(settings.runId);
 	const summary: VariantSummary[] = settings.variants.map((variant) => {
 		const mine = results.filter((r) => r.variant_id === variant.name);
-		const writerUse = usage.filter((u) => u.variant_id === variant.name);
+		const writerUse = usage.filter((u) => u.kind === "write" && u.variant_id === variant.name);
 		const input = writerUse.reduce((s, u) => s + u.input_tokens, 0);
 		const cacheRead = writerUse.reduce((s, u) => s + u.cache_read_tokens, 0);
 		const rating = elo.ratings.find((r) => r.variant === variant.name);

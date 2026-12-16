@@ -25,7 +25,7 @@ export const INSERT_SPECS = {
 	bench_sample_text: { verb: "OR IGNORE", columns: ["sample_id", "text_sha256", "order_no", "kind", "chars", "format", "half"] },
 	bench_text_result: {
 		verb: "OR IGNORE",
-		columns: ["run_id", "variant_id", "text_sha256", "experiment_id", "rewrite_sha256", "words_in", "words_out", "vale_json", "vale_pass", "pref_json", "pref_pass", "derive_version"],
+		columns: ["run_id", "variant_id", "text_sha256", "experiment_id", "pref_experiment_id", "rewrite_sha256", "words_in", "words_out", "vale_json", "vale_pass", "pref_json", "pref_pass", "derive_version"],
 	},
 	bench_pair: { verb: "OR IGNORE", columns: ["pair_id", "original_text_sha256", "rewrite_sha256", "judge_prompt_sha256", "panel_version", "writer_experiment_id"] },
 	bench_vote: { verb: "OR IGNORE", columns: ["vote_id", "pair_id", "judge_model_id", "ord", "reading", "experiment_id", "winner", "reason", "seconds", "cost_usd"] },
@@ -96,6 +96,7 @@ export interface TextResultRow {
 	variant_id: string;
 	text_sha256: string;
 	experiment_id: string;
+	pref_experiment_id: string | null;
 	rewrite_sha256: string;
 	words_in: number;
 	words_out: number;
@@ -163,7 +164,12 @@ export async function textResultsForRun(db: AsyncDatabase, runId: string): Promi
 	return (await db.prepare("SELECT * FROM bench_text_result WHERE run_id = ? ORDER BY variant_id, text_sha256").all(runId)) as TextResultRow[];
 }
 
-/** One row per stored vote of a run with the variant and original text it compares. */
+/**
+ * One row per stored vote of a run with the variant and original text it
+ * compares. When two variants produce the same rewrite they share one pair and
+ * the join yields that pair's votes once per producing variant. The Elo fit
+ * dedupes on (variant, text, vote_id).
+ */
 export async function votesWithVariants(
 	db: AsyncDatabase,
 	runId: string,
@@ -191,6 +197,7 @@ export async function usageForRun(
 			 FROM bench_text_result tr
 			 JOIN bench_experiment e ON e.experiment_id = tr.experiment_id
 			 JOIN bench_usage u ON u.experiment_id = tr.experiment_id
+			  AND u.attempt = (SELECT MIN(a.attempt) FROM bench_attempt a WHERE a.experiment_id = tr.experiment_id AND a.status = 'ok')
 			 WHERE tr.run_id = ?`,
 		)
 		.all(runId)) as Array<{ variant_id: string; input_tokens: number; cache_read_tokens: number; cache_write_tokens: number; output_tokens: number; reasoning_tokens: number; cost_usd_reported: number | null; kind: string }>;
@@ -207,11 +214,12 @@ export async function usageForExperimentsOfRun(
 			        u.output_tokens AS output_tokens, u.cost_usd_reported AS cost_usd_reported
 			 FROM bench_usage u JOIN bench_experiment e ON e.experiment_id = u.experiment_id
 			 WHERE u.experiment_id IN (
-				SELECT experiment_id FROM bench_text_result WHERE run_id = ?
-				UNION SELECT experiment_id FROM bench_vote v JOIN bench_pair p ON p.pair_id = v.pair_id JOIN bench_text_result tr ON tr.rewrite_sha256 = p.rewrite_sha256 AND tr.run_id = ? WHERE v.experiment_id = v.experiment_id
+				SELECT tr.experiment_id FROM bench_text_result tr WHERE tr.run_id = ?
+				UNION SELECT tr.pref_experiment_id FROM bench_text_result tr WHERE tr.run_id = ? AND tr.pref_experiment_id IS NOT NULL
+				UNION SELECT v.experiment_id FROM bench_vote v JOIN bench_pair p ON p.pair_id = v.pair_id JOIN bench_text_result tr ON tr.rewrite_sha256 = p.rewrite_sha256 AND tr.run_id = ?
 			 )`,
 		)
-		.all(runId, runId)) as Array<{ kind: string; input_tokens: number; cache_read_tokens: number; cache_write_tokens: number; output_tokens: number; cost_usd_reported: number | null }>;
+		.all(runId, runId, runId)) as Array<{ kind: string; input_tokens: number; cache_read_tokens: number; cache_write_tokens: number; output_tokens: number; cost_usd_reported: number | null }>;
 }
 
 /** Sizes and counts of the wire store, for the measured compression figure. */

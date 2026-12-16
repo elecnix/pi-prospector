@@ -99,6 +99,12 @@ describe("runFirstMatrix", () => {
 		const rate = Object.fromEntries(elo.ratings.map((r) => [r.variant, r.elo]));
 		assert.ok(rate["v3-guidance"]! > rate["v0-copy"]!);
 
+		const allUsage = await store.usageForExperimentsOfRun("first-run-test");
+		const kinds = new Set(allUsage.map((u) => u.kind));
+		assert.ok(kinds.has("write"), "writer usage is reported");
+		assert.ok(kinds.has("prefer"), "preference judge usage is reported");
+		assert.ok(kinds.has("judge"), "panel judge usage is reported");
+
 		// Every vote row is stored with both orders per judge per pair.
 		const votes = await store.votesForRun("first-run-test");
 		assert.ok(votes.length >= 3 * 4 * 2 * 2);

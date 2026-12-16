@@ -86,6 +86,7 @@ export class BenchStore {
 			variant_id: req.variantId,
 			prompt_sha256: req.promptSha256,
 			model_id: modelRow.model_id,
+			settings_hash: modelRow.settings_hash,
 			input_text_sha256: req.inputTextSha256,
 			input_render_sha256: req.renderSha256,
 			draw: req.draw,

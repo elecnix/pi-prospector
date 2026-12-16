@@ -62,6 +62,8 @@ export class ValeCli implements ValeChecker {
 		const args = ["--config", this.options.configPath, "--no-global", "--no-exit", "--no-color", "--no-wrap", "--output=JSON", "--ext=.md"];
 		return new Promise((resolve, reject) => {
 			const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"] });
+			// Vale may exit before reading its input; EPIPE on stdin must not become an uncaught error.
+			child.stdin.on("error", () => {});
 			let stdout = "";
 			let stderr = "";
 			const timer = setTimeout(() => child.kill("SIGKILL"), this.timeoutMs);
@@ -73,9 +75,13 @@ export class ValeCli implements ValeChecker {
 			});
 			child.on("close", (code) => {
 				clearTimeout(timer);
+				if (stdout.trim() === "") {
+					reject(new Error(`vale returned no output (exit ${code}): ${stderr.slice(0, 200)}`));
+					return;
+				}
 				let parsed: unknown;
 				try {
-					parsed = stdout.trim() === "" ? {} : JSON.parse(stdout);
+					parsed = JSON.parse(stdout);
 				} catch {
 					reject(new Error(`vale returned unreadable output (exit ${code}): ${stderr.slice(0, 200)}`));
 					return;

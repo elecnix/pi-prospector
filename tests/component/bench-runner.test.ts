@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { CommandVariantRunner, parseRunnerOutput } from "../../src/bench/command-runner.js";
+import { ValeCli } from "../../src/bench/vale.js";
 import type { VariantContext, VariantSpec } from "../../src/bench/variant-runner.js";
 
 let tmp: string;
@@ -80,6 +81,14 @@ describe("CommandVariantRunner", () => {
 		assert.equal(matchesExtern("model.call", "model_call"), true);
 		assert.equal(matchesExtern("Bench.vale_check", "vale_check"), true);
 		assert.equal(matchesExtern("Bench.other", "model_call"), false);
+	});
+
+	it("turns a vale process that exits before reading its input into a rejection, not an uncaught EPIPE", async () => {
+		const bin = path.join(tmp, "exit-early-vale");
+		fs.writeFileSync(bin, "#!/bin/sh\nexit 3\n");
+		fs.chmodSync(bin, 0o755);
+		const cli = new ValeCli({ configPath: path.join(tmp, "unused.vale.ini"), bin });
+		await assert.rejects(() => cli.check("An invented sentence long enough to fill the pipe many times over. ".repeat(200)), /vale returned no output/);
 	});
 
 	it("parses the last JSON result line and refuses output without one", () => {

@@ -111,11 +111,16 @@ export function extractTextFromBody(rawBody: string): string {
 	return "";
 }
 
+/** Read the response list from fixture JSON: an array, or an object with a `responses` array. */
+export function parseRecordedFixture(text: string, label: string): RecordedEntry[] {
+	const parsed: unknown = JSON.parse(text);
+	const entries = Array.isArray(parsed) ? parsed : parsed !== null && typeof parsed === "object" ? (parsed as { responses?: unknown }).responses : undefined;
+	if (!Array.isArray(entries)) throw new Error(`recorded provider fixture ${label} must hold an array of responses`);
+	return entries as RecordedEntry[];
+}
+
 export function recordedProviderFromFile(path: string): RecordedProvider {
-	const parsed: unknown = JSON.parse(fs.readFileSync(path, "utf8"));
-	const entries = Array.isArray(parsed) ? parsed : (parsed as { responses?: unknown }).responses;
-	if (!Array.isArray(entries)) throw new Error(`recorded provider fixture ${path} must hold an array of responses`);
-	return new RecordedProvider(entries as RecordedEntry[]);
+	return new RecordedProvider(parseRecordedFixture(fs.readFileSync(path, "utf8"), path));
 }
 
 /** Build a provider from `recorded:<path>`; other names need the provider the operator will configure. */
