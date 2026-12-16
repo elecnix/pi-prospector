@@ -182,7 +182,8 @@ export function isProseLike(text: string): boolean {
 	if (/^\s*#!/.test(text)) return false;
 	const prose = dropFences(text.replace(/\r\n?/g, "\n")).text;
 	if (looksLikeCode(prose)) return false;
-	const sentences = prose.match(/[A-Za-z][^.!?\n]{24,}[.!?](?=\s|$)/g) ?? [];
+	// A sentence may run across a hard wrap, but not across a blank line, a list item or a heading.
+	const sentences = prose.match(/[A-Za-z](?:[^.!?\n]|\n(?![ \t]*(?:\n|$|[-*+>#|]|\d+[.)]\s))){24,}[.!?](?=\s|$)/g) ?? [];
 	return sentences.length >= 2;
 }
 

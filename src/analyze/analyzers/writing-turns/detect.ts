@@ -142,9 +142,9 @@ function isVariableKey(key: string): boolean {
 export function docRole(path: string): string {
 	const p = path.replace(/\\/g, "/");
 	if (/(^|\/)SKILL\.md$/i.test(p)) return "skill";
-	if (/(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/i.test(p) || /\/\.(claude|pi|cursor)\/(rules|agents|commands)\//.test(p)) return "agent_instructions";
-	if (/\/memory\/[^/]+\.md$/i.test(p)) return "memory";
-	if (/\/\.claude\/plans\//.test(p)) return "plan";
+	if (/(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/i.test(p) || /(^|\/)\.(claude|pi|cursor)\/(rules|agents|commands)\//.test(p)) return "agent_instructions";
+	if (/(^|\/)memory\/[^/]+\.md$/i.test(p)) return "memory";
+	if (/(^|\/)\.claude\/plans\//.test(p)) return "plan";
 	if (/(^|\/)README[^/]*$/i.test(p)) return "readme";
 	if (/(^|\/)CHANGELOG[^/]*$/i.test(p)) return "changelog";
 	if (/\.html?$/i.test(p)) return "page";
@@ -172,6 +172,8 @@ function editPairs(args: Record<string, unknown>): Array<{ field: string; text: 
 	};
 	one(args["new_string"], args["old_string"], "new_string");
 	one(args["newText"], args["oldText"], "newText");
+	// The text editor tool: `str_replace` carries both, `insert` only the new passage.
+	one(args["new_str"], args["old_str"], "new_str");
 	one(args["new_source"], null, "new_source");
 	const edits = args["edits"];
 	if (Array.isArray(edits)) {
@@ -238,8 +240,15 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 			return;
 		}
 		const path = pathArg(inv.args);
-		if (path !== null && WRITE_TOOLS.has(tool) && typeof inv.args["content"] === "string") {
-			writes.push({ ordinal, order: 0, inv, key: path, path, text: inv.args["content"] as string, replaces: null, via: "file_write", field: "content", overwrites: true });
+		// A whole file: a write tool's content, or the text editor tool's `create`.
+		const whole =
+			WRITE_TOOLS.has(tool) && typeof inv.args["content"] === "string"
+				? { field: "content", text: inv.args["content"] }
+				: EDIT_TOOLS.has(tool) && inv.args["command"] === "create" && typeof inv.args["file_text"] === "string"
+					? { field: "file_text", text: inv.args["file_text"] }
+					: null;
+		if (path !== null && whole !== null) {
+			writes.push({ ordinal, order: 0, inv, key: path, path, text: whole.text, replaces: null, via: "file_write", field: whole.field, overwrites: true });
 			return;
 		}
 		if (path !== null && EDIT_TOOLS.has(tool)) {
@@ -290,12 +299,14 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	for (const w of writes) {
 		const consumer = links.get(w);
 		if (consumer) {
-			const raw = asSent(w, consumer);
+			const sentText = asSent(w, consumer);
 			if (consumer.reader.as === "text") {
 				const r = consumer.reader;
+				// A substitution drops the file's trailing newlines, and the value may hold text around it.
+				const raw = r.around ? r.around.before + sentText.replace(/\n+$/, "") + r.around.after : sentText;
 				drafts.push({ inv: w.inv, kind: r.kind, audience: r.audience, via: w.via, field: r.field, path: w.path, format: r.format, raw, replaces: w.replaces, consumer: consumer.inv });
 			} else {
-				const payload = parseJsonObject(raw);
+				const payload = parseJsonObject(sentText);
 				if (!payload) continue;
 				for (const t of consumer.reader.read(payload)) {
 					drafts.push({ inv: w.inv, kind: t.kind, audience: t.audience, via: w.via, field: t.field, path: w.path, format: t.format, raw: t.value, replaces: null, consumer: consumer.inv });

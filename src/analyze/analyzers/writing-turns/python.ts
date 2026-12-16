@@ -200,8 +200,12 @@ export function readPythonScript(src: string): PythonReading {
 		const end = rest.search(new RegExp(`\\n[ \\t]{0,${m[1]!.length}}(?=\\S)`));
 		if (/\.replace\s*\(/.test(end < 0 ? rest : rest.slice(0, end))) helpers.add(m[2]!);
 	}
-	for (const m of code.matchAll(new RegExp(`(?:\\b([A-Za-z_][A-Za-z0-9_]*)|(\\.read(?:_text)?\\s*\\([^()\\n]*\\)))\\s*\\.replace\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
-		if (m[2] !== undefined || fileText.has(m[1]!)) pair(m[3]!, m[4]!, m.index, m.index + m[0].length);
+	// Each call of a chain, `.replace(a, b).replace(c, d)`, edits the same text.
+	const call = new RegExp(`\\s*\\.replace\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*(?:,[^()]*)?\\)`, "y");
+	for (const m of code.matchAll(new RegExp(`(?:\\b([A-Za-z_][A-Za-z0-9_]*)|(\\.read(?:_text)?\\s*\\([^()\\n]*\\)))(?=\\s*\\.replace\\s*\\()`, "g"))) {
+		if (m[2] === undefined && !fileText.has(m[1]!)) continue;
+		call.lastIndex = m.index + m[0].length;
+		for (let c = call.exec(code); c !== null; c = call.exec(code)) pair(c[1]!, c[2]!, c.index, c.index + c[0].length);
 	}
 	for (const m of code.matchAll(new RegExp(`(?<![.\\w])([A-Za-z_][A-Za-z0-9_]*)\\s*\\(\\s*${REF}\\s*,\\s*${REF}\\s*[,)]`, "g"))) {
 		if (helpers.has(m[1]!)) pair(m[2]!, m[3]!, m.index, m.index + m[0].length);

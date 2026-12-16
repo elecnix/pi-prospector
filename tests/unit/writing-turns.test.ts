@@ -79,6 +79,10 @@ describe("shellStatements", () => {
 		assert.deepEqual(statements[0]![0]!.subs, ["mktemp"]);
 	});
 
+	it("reads a here-string as an operator whose word is the input, not a file", () => {
+		assert.deepEqual(shellStatements("cat <<< notes.md")[0]!.map((w) => [w.text, w.redirect]), [["cat", null], ["<<<", "<<<"], ["notes.md", null]]);
+	});
+
 	it("reads a backtick substitution inside double quotes", () => {
 		assert.deepEqual(shellStatements('echo "a `date` b"')[0]![1]!.subs, ["date"]);
 	});
@@ -98,6 +102,20 @@ describe("shellStatements", () => {
 });
 
 describe("readShellCommand: gh", () => {
+	it("reads standard input from a file redirection, a here-string, or a cat that also redirects", () => {
+		assert.deepEqual(consumerKeys("cat body.md 2>/dev/null | gh pr comment 1 -F -"), ["body.md"]);
+		assert.deepEqual(consumerKeys("cat < body.md | gh pr comment 1 -F -"), ["body.md"]);
+		assert.deepEqual(consumerKeys("gh pr comment 1 -F - < body.md"), ["body.md"]);
+		assert.deepEqual(sent(`gh pr comment 1 -F - <<< "The retry loop stops now."`), [["pr_comment", "The retry loop stops now."]]);
+		assert.deepEqual(consumerKeys("cat <<< notes.md | gh pr comment 1 -F -"), []);
+	});
+
+	it("puts a file read inside a longer flag value into the text, and leaves an unknown substitution as written", () => {
+		const all = texts(exchange("write", { file_path: "/tmp/body.md", content: PROSE }), bash(`gh pr create --title "fix: retries" --body "Fixes the loop.\n\n$(cat /tmp/body.md)"`));
+		assert.equal(all.find((t) => t.kind === "pr_body")!.text, `Fixes the loop.\n\n${PROSE}`);
+		assert.deepEqual(sent(`gh pr comment 1 --body "Ran on $(date)."`), [["pr_comment", "Ran on $(date)."]]);
+	});
+
 	it("reads --title and --body flags of gh pr create", () => {
 		const r = readShellCommand(`cd /repo && gh pr create --base main --title "fix: stop the retry loop" --body "${PROSE}"`);
 		assert.deepEqual(r.texts.map((t) => [t.kind, t.via, t.text]), [["pr_title", "shell_flag", "fix: stop the retry loop"], ["pr_body", "shell_flag", PROSE]]);
@@ -307,6 +325,10 @@ describe("isProseLike and looksLikeCode", () => {
 		assert.equal(readerText("<p>A &constructor; B &toString; C &amp; D</p>", "html").text, "A &constructor; B &toString; C & D");
 	});
 
+	it("counts a sentence that a hard wrap splits across lines", () => {
+		assert.equal(isProseLike("The retry loop now stops after\nthree attempts in a row. Each attempt\nwaits twice as long as the one\nbefore it, up to a minute."), true);
+	});
+
 	it("judges a draft by its prose once its fenced code is out", () => {
 		assert.equal(isProseLike(`${PROSE}\n\n\`\`\`ts\nconst a = 1;\nconst b = 2;\nreturn a;\nconst c = 3;\n\`\`\``), true);
 	});
@@ -331,6 +353,15 @@ describe("findWritingTexts", () => {
 		// The title is a flag; the body arrives by file.
 		const all = texts(bash(`D=$(mktemp -d); cat > "$D/body.md" <<'EOF'\n${PROSE}\nEOF\ngh pr create --title "fix: retries" --body-file "$D/body.md"`));
 		assert.deepEqual(all.map((x) => [x.kind, x.via, x.path]), [["pr_title", "shell_flag", null], ["pr_body", "heredoc", "$D/body.md"]]);
+	});
+
+	it("reads the text editor tool's replacement, insertion and new file", () => {
+		const all = texts(
+			exchange("str_replace_based_edit_tool", { command: "str_replace", path: "/repo/README.md", old_str: "Old passage.", new_str: PROSE }),
+			exchange("str_replace_based_edit_tool", { command: "insert", path: "/repo/README.md", insert_line: 3, new_str: PROSE }),
+			exchange("str_replace_based_edit_tool", { command: "create", path: "/repo/docs/guide.md", file_text: PROSE }),
+		);
+		assert.deepEqual(all.map((t) => [t.via, t.field, t.path, t.replaces]), [["file_edit", "new_str", "/repo/README.md", "Old passage."], ["file_edit", "new_str", "/repo/README.md", null], ["file_write", "file_text", "/repo/docs/guide.md", null]]);
 	});
 
 	it("links a file written by the write tool to a later call that names it by file name", () => {
@@ -518,6 +549,11 @@ describe("readPythonScript", () => {
 		assert.deepEqual(readPythonScript(`import json\nprint(json.dumps({"title": "debug"}))\nopen(p, "w").write(json.dumps({"title": "Real"}))`).payload, { title: "Real" });
 	});
 
+	it("reads each replacement of a chain", () => {
+		const r = readPythonScript(`s = open(p).read().replace("First old.", "First new.").replace("Second old.", "Second new.")\nt = s.replace("Third old.", "Third new.").replace("Fourth old.", "Fourth new.", 1)`);
+		assert.deepEqual(r.replacements.map(({ text, replaces }) => [replaces, text]), [["First old.", "First new."], ["Second old.", "Second new."], ["Third old.", "Third new."], ["Fourth old.", "Fourth new."]]);
+	});
+
 	it("records two replacements that share their new text", () => {
 		const r = readPythonScript(`s = open(p).read()\nnew = "Updated text."\ns = s.replace("First old.", new)\ns = s.replace("Second old.", new)`);
 		assert.deepEqual(r.replacements.map(({ text, replaces }) => [text, replaces]), [["Updated text.", "First old."], ["Updated text.", "Second old."]]);
@@ -592,6 +628,9 @@ describe("isProseLike and docRole", () => {
 		assert.equal(docRole("/repo/skills/x/SKILL.md"), "skill");
 		assert.equal(docRole("/repo/AGENTS.md"), "agent_instructions");
 		assert.equal(docRole("/home/u/.claude/projects/p/memory/fact.md"), "memory");
+		assert.equal(docRole("memory/fact.md"), "memory");
+		assert.equal(docRole(".claude/plans/next.md"), "plan");
+		assert.equal(docRole(".claude/rules/style.md"), "agent_instructions");
 		assert.equal(docRole("$D/body.md"), "scratch");
 		assert.equal(docRole("/repo/notes/today.txt"), "other");
 	});

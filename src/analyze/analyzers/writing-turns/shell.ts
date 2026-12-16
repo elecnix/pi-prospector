@@ -369,6 +369,13 @@ export function shellStatements(skeleton: string): ShellWord[][] {
 				continue;
 			}
 		}
+		// A here-string: the next word is the input, never a file name.
+		if (ch === "<" && s.startsWith("<<<", i)) {
+			endWord();
+			words.push({ text: "<<<", subs: [], redirect: "<<<", pipe: false });
+			i += 2;
+			continue;
+		}
 		const redirect = /^(?:&>>?|[0-9]*>>|[0-9]*>\||[0-9]*>&?|[0-9]*<(?!<))/.exec(s.slice(i));
 		// An unquoted `>` or `<` ends the word before it. Digits that open the
 		// operator name a descriptor only when they are the whole word so far.

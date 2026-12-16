@@ -34,7 +34,8 @@ import { readPythonScript } from "./python.js";
 type Value =
 	| { source: "literal"; text: string }
 	| { source: "heredoc"; index: number }
-	| { source: "file"; key: string }
+	// `around`: the text a word holds before and after a substitution that reads the file.
+	| { source: "file"; key: string; around?: { before: string; after: string } }
 	| { source: "path"; key: string }
 	| { source: "stdin" }
 	| { source: "unknown" };
@@ -67,7 +68,7 @@ export type ShellWrite = Static<typeof ShellWrite>;
 
 /** How a consumer reads the file it names: as one text of a kind, or as a JSON payload of a tool call. */
 export type FileReader =
-	| { as: "text"; kind: WritingKind; field: string; audience: Audience; format: TextFormat }
+	| { as: "text"; kind: WritingKind; field: string; audience: Audience; format: TextFormat; around?: { before: string; after: string } }
 	| { as: "json"; read: (payload: Record<string, unknown>) => ToolText[] };
 
 export type ShellConsumer = { order: number; key: string; reader: FileReader };
@@ -163,9 +164,33 @@ export function readShellCommand(command: string): ShellReading {
 			if (hd !== null) return { source: "heredoc", index: hd };
 			if (w.redirect === "<" && part[i + 1]) return { source: "file", key: keyOf(part[i + 1]!.text) };
 		}
-		const files = part.slice(1).filter((w) => w.redirect === null && !w.text.startsWith("-"));
+		const files = operandsOf(part);
 		if (files.length === 1) return { source: "file", key: keyOf(files[0]!.text) };
 		return { source: "unknown" };
+	};
+
+	/**
+	 * A word that holds a substitution among other text. A heredoc's body takes
+	 * the substitution's place, and a word around one file read becomes that
+	 * file's text with the rest kept around it. Any other substitution stays as
+	 * written.
+	 */
+	const valueOfMixed = (w: ShellWord): Value => {
+		let text = w.text;
+		const files: Array<{ spelled: string; key: string }> = [];
+		for (const inner of w.subs) {
+			const spelled = [`$(${inner})`, `\`${inner}\``].find((x) => text.includes(x));
+			if (spelled === undefined) continue;
+			const v = valueOfSubstitution(inner);
+			if (v.source === "heredoc") {
+				const body = heredocText(v.index);
+				if (body !== null) text = text.replace(spelled, () => body.replace(/\n+$/, ""));
+			} else if (v.source === "file") files.push({ spelled, key: v.key });
+		}
+		if (files.length === 0) return { source: "literal", text };
+		if (files.length > 1) return { source: "unknown" };
+		const at = text.indexOf(files[0]!.spelled);
+		return { source: "file", key: files[0]!.key, around: { before: text.slice(0, at), after: text.slice(at + files[0]!.spelled.length) } };
 	};
 
 	const valueOf = (w: ShellWord): Value => {
@@ -175,6 +200,7 @@ export function readShellCommand(command: string): ShellReading {
 		if (w.subs.length === 1 && (/^\$\([\s\S]*\)$/.test(t) || /^`[\s\S]*`$/.test(t))) return valueOfSubstitution(w.subs[0]!);
 		const v = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(t);
 		if (v) return vars.get(v[1]!) ?? { source: "unknown" };
+		if (w.subs.length > 0) return valueOfMixed(w);
 		return { source: "literal", text: w.text };
 	};
 
@@ -195,7 +221,7 @@ export function readShellCommand(command: string): ShellReading {
 			reading.texts.push({ order, kind, field, audience, format, text: known.text, via: known.via });
 			return;
 		}
-		if (resolved.source === "file") reading.consumers.push({ order, key: resolved.key, reader: { as: "text", kind, field, audience, format } });
+		if (resolved.source === "file") reading.consumers.push({ order, key: resolved.key, reader: { as: "text", kind, field, audience, format, ...(resolved.around ? { around: resolved.around } : {}) } });
 	};
 
 	const emitJson = (value: Value, stdin: Value | null, read: (payload: Record<string, unknown>) => ToolText[]): void => {
@@ -209,7 +235,8 @@ export function readShellCommand(command: string): ShellReading {
 			}
 			return;
 		}
-		if (resolved.source === "file") reading.consumers.push({ order, key: resolved.key, reader: { as: "json", read } });
+		// A payload with text around the file read is not the file's JSON.
+		if (resolved.source === "file" && !resolved.around) reading.consumers.push({ order, key: resolved.key, reader: { as: "json", read } });
 	};
 
 	/** A flag's value word: `--flag value` or `--flag=value`. */
@@ -412,6 +439,16 @@ export function readShellCommand(command: string): ShellReading {
 		else if (prog === "mcporter" || (prog === "npx" && words[1]?.text === "mcporter")) readMcporter(prog === "npx" ? words.slice(1) : words, stdin);
 	};
 
+	/** What a program reads on standard input from its own redirection: `< file` or `<<< word`. */
+	const redirectedInput = (part: readonly ShellWord[]): Value | null => {
+		for (let k = 1; k + 1 < part.length; k++) {
+			const op = part[k]!.redirect;
+			if (op === "<" || op === "0<") return { source: "file", key: keyOf(part[k + 1]!.text) };
+			if (op === "<<<") return valueOf(part[k + 1]!);
+		}
+		return null;
+	};
+
 	/** The stdout targets of a program's redirections: `> f`, `>> f`, `>| f`, `&> f`. */
 	const stdoutTargets = (part: readonly ShellWord[]): Array<{ key: string; append: boolean }> => {
 		const out: Array<{ key: string; append: boolean }> = [];
@@ -427,14 +464,8 @@ export function readShellCommand(command: string): ShellReading {
 	const teeTargets = (part: readonly ShellWord[]): Array<{ key: string; append: boolean }> => {
 		const append = part.some((w) => w.text === "-a" || w.text === "--append");
 		const out: Array<{ key: string; append: boolean }> = [];
-		for (let k = 1; k < part.length; k++) {
-			const w = part[k]!;
-			// A redirection and its target are tee's own stdout, not a file it copies to.
-			if (w.redirect !== null) {
-				k++;
-				continue;
-			}
-			if (w.text.startsWith("-") || heredocIndexOf(w) !== null) continue;
+		// A redirection and its target are tee's own stdout, not a file it copies to.
+		for (const w of operandsOf(part)) {
 			const key = keyOf(w.text);
 			if (!isDevice(key)) out.push({ key, append });
 		}
@@ -504,7 +535,7 @@ export function readShellCommand(command: string): ShellReading {
 			const prog = programName(part[0]);
 			const heredocWord = part.find((w) => heredocIndexOf(w) !== null);
 			const fromHeredoc: Value | null = heredocWord ? { source: "heredoc", index: heredocIndexOf(heredocWord)! } : null;
-			const input: Value | null = fromHeredoc ?? stdin;
+			const input: Value | null = fromHeredoc ?? redirectedInput(part) ?? stdin;
 			if (prog === "cat" || (heredocWord !== undefined && part[0] === heredocWord)) {
 				const targets = stdoutTargets(part);
 				const body = fromHeredoc ? heredocText(fromHeredoc.index) : null;
@@ -515,7 +546,7 @@ export function readShellCommand(command: string): ShellReading {
 					stdin = input;
 				} else {
 					// `cat "$F" | gh pr comment 1 -F -` sends the file on.
-					const files = part.slice(1).filter((w) => w.redirect === null && !w.text.startsWith("-"));
+					const files = operandsOf(part);
 					stdin = files.length === 1 ? { source: "file", key: keyOf(files[0]!.text) } : null;
 				}
 				continue;
@@ -567,6 +598,20 @@ export function ghApiKinds(endpoint: string, method: string, fieldNames: readonl
 /** A title is one line of plain text; every other field may hold Markdown. */
 function formatOfKind(kind: string): TextFormat {
 	return kind.endsWith("_title") ? "plain" : "markdown";
+}
+
+/** A program's operands: the words after its name, without options, redirections with their targets, or heredocs. */
+function operandsOf(part: readonly ShellWord[]): ShellWord[] {
+	const out: ShellWord[] = [];
+	for (let k = 1; k < part.length; k++) {
+		const w = part[k]!;
+		if (w.redirect !== null) {
+			k++;
+			continue;
+		}
+		if (heredocIndexOf(w) === null && !w.text.startsWith("-")) out.push(w);
+	}
+	return out;
 }
 
 /** A device such as `/dev/null` takes output but holds no file a reader gets. */
