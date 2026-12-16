@@ -3,45 +3,19 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { main } from "../../src/cli.js";
 import { openAsyncDatabase } from "../../src/db/async-db.js";
 import { migrate } from "../../src/db/schema.js";
 import { putWireRecord } from "../../src/sync/wire-store.js";
 import { parseWireArgs, renderWireStats, verifyWire } from "../../src/commands/wire.js";
-import type { ModelRegistry } from "../../src/pi-stubs.js";
+import { capture } from "./cli-capture.js";
 
 /** `prospect wire`: the read surface of the wire store, run through the standalone CLI. */
-
-const noModels: ModelRegistry = {
-	find: () => {
-		throw new Error("no model lookups in this test");
-	},
-	getAll: () => [],
-	getAvailable: () => [],
-	getApiKeyAndHeaders: async () => ({ ok: false, error: "no creds in test" }),
-};
 
 let tmpDir: string;
 let dbPath: string;
 const bodies = Array.from({ length: 5 }, (_, n) =>
 	Buffer.from(JSON.stringify({ model: "m", system: "s".repeat(9_000), messages: Array.from({ length: n + 1 }, (_, i) => ({ role: "user", content: `turn ${i} `.repeat(800) })) })),
 );
-
-async function capture(argv: string[]): Promise<{ code: number; out: string; err: string }> {
-	const out: string[] = [];
-	const err: string[] = [];
-	const log = console.log;
-	const error = console.error;
-	console.log = (...parts: unknown[]) => void out.push(parts.join(" "));
-	console.error = (...parts: unknown[]) => void err.push(parts.join(" "));
-	try {
-		const code = await main(argv, { modelRegistry: noModels });
-		return { code, out: out.join("\n"), err: err.join("\n") };
-	} finally {
-		console.log = log;
-		console.error = error;
-	}
-}
 
 before(async () => {
 	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prospector-wire-"));
