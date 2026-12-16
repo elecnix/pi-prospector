@@ -44,7 +44,12 @@ function main(): void {
 	const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 	rl.on("line", (line) => {
 		if (!line.trim()) return;
-		const call = JSON.parse(line) as { extern: string; arg: unknown };
+		let call: { extern: string; arg: unknown };
+		try {
+			call = JSON.parse(line) as { extern: string; arg: unknown };
+		} catch {
+			return;
+		}
 		const id = nextRequestId++;
 		socket.write(JSON.stringify({ id, extern: call.extern, arg: call.arg }) + "\n");
 	});

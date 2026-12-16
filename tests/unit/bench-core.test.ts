@@ -135,6 +135,9 @@ describe("preference rubric", () => {
 		assert.equal(r.hardFail, false);
 		assert.equal(r.pass, true);
 		assert.ok(Math.abs(r.softScore - 4 / 5) < 1e-9);
+		const na = parsePreferenceReply('{"items":{"facts":{"verdict":"na","evidence":"unclear"}}}');
+		assert.equal(na.hardFail, true);
+		assert.equal(na.pass, false);
 		const bad = parsePreferenceReply('{"items":{"facts":{"verdict":"fail","evidence":"dropped a number"}}}');
 		assert.equal(bad.hardFail, true);
 		assert.equal(bad.pass, false);
@@ -179,6 +182,12 @@ describe("usage normalization", () => {
 });
 
 describe("recorded fixture parsing", () => {
+	it("returns an empty answer for bodies with null elements", async () => {
+		const { extractTextFromBody } = await import("../../src/bench/provider.js");
+		assert.equal(extractTextFromBody('{"choices":[null]}'), "");
+		assert.equal(extractTextFromBody('{"content":[null, {"type":"text","text":"ok"}]}'), "ok");
+	});
+
 	it("accepts an array or an object with responses and names the file on a bad shape", () => {
 		assert.equal(parseRecordedFixture('[{"text":"a"}]', "f.json").length, 1);
 		assert.equal(parseRecordedFixture('{"responses":[{"text":"a"}]}', "f.json").length, 1);

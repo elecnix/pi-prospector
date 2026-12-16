@@ -93,6 +93,14 @@ describe("prospect bench command", () => {
 		assert.ok(logged.some((l) => l.includes("bench run cmd-run-test")));
 	});
 
+	it("rejects a settings file that lacks required fields with a clear error", async () => {
+		const settings = writeFixture(tmp);
+		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as Record<string, unknown>;
+		delete raw["provider"];
+		fs.writeFileSync(settings, JSON.stringify(raw));
+		await assert.rejects(() => benchMain(`matrix --settings ${settings}`, { runner, vale }), /does not match the expected schema/);
+	});
+
 	it("names the missing paid provider clearly when no recorded fixture is given", async () => {
 		const settings = writeFixture(tmp);
 		const raw = JSON.parse(fs.readFileSync(settings, "utf8")) as { provider: string };

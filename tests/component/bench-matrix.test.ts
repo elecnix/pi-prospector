@@ -6,6 +6,7 @@ import * as os from "node:os";
 import { tempDb, type TempDb } from "./helpers.js";
 import { BenchStore } from "../../src/bench/store.js";
 import type { ModelProvider } from "../../src/bench/provider.js";
+import type { VariantRunner } from "../../src/bench/variant-runner.js";
 import { runFirstMatrix, FIRST_MATRIX_VARIANTS, type MatrixSettings } from "../../src/bench/matrix.js";
 import { textSha256 } from "../../src/bench/hash.js";
 import { copyAndCallRunner as runner, fakeVale as FakeVale, OfflineProvider as ScriptedProvider } from "./bench-fixtures.js";
@@ -115,6 +116,40 @@ describe("runFirstMatrix", () => {
 		assert.equal(rerun.results.length, 3 * 4);
 		const dedupeEvents = (await store.events()).filter((e) => e.kind === "dedupe_hit" && e.run_id === "first-run-test");
 		assert.ok(dedupeEvents.length > 0);
+	});
+
+	it("names the call whose answer a multi-draw variant returned as its experiment", async () => {
+		const corpusPath = path.join(tmp, "corpus.jsonl");
+		corpusFixture(corpusPath);
+		const provider = new ScriptedProvider();
+		const store = new BenchStore(t.db, provider);
+		const twoDrawRunner: VariantRunner = {
+			async run(ctx) {
+				const first = await ctx.callModel({ modelId: "writer-cheap", system: ctx.variant.systemPrompt, staticInstructions: ctx.variant.staticInstructions, text: ctx.text, draw: 0 });
+				await ctx.callModel({ modelId: "writer-cheap", system: ctx.variant.systemPrompt, staticInstructions: "second draw", text: ctx.text, draw: 1 });
+				return { rewrite: first.text, rewrites: [first.text], trace: null };
+			},
+		};
+		const base = settings(provider);
+		const result = await runFirstMatrix(store, {
+			...base,
+			runId: "two-draw-run",
+			corpusPath,
+			variants: [{ ...FIRST_MATRIX_VARIANTS.find((v) => v.name === "v3-guidance")!, name: "v11-two-draws" }],
+			vale: FakeVale,
+			runner: twoDrawRunner,
+		});
+		for (const r of result.results) {
+			const row = (await t.db.prepare("SELECT answer_sha256 FROM bench_experiment WHERE experiment_id = ?").get(r.experiment_id)) as { answer_sha256: string };
+			assert.equal(row.answer_sha256, r.rewrite_sha256, "experiment_id must be the call whose answer became the rewrite");
+		}
+	});
+
+	it("rejects a corpus row that lacks a required field", async () => {
+		const { loadCorpus } = await import("../../src/bench/matrix.js");
+		const bad = path.join(tmp, "bad-corpus.jsonl");
+		fs.writeFileSync(bad, JSON.stringify({ text_id: "x", text: "some text", audience: "person", kind: "card", format: "markdown", raw_chars: 100, code_blocks: 0 }) + "\n");
+		assert.throws(() => loadCorpus(bad), /line 1 lacks valid/);
 	});
 
 	it("declares the twelve variants of the first matrix with distinct axes", () => {

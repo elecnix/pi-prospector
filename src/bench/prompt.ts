@@ -119,7 +119,7 @@ export function parsePreferenceReply(reply: string): PreferenceResult {
 		}
 	}
 	const facts = items["facts"];
-	const hardFail = facts?.verdict === "fail" || facts === undefined;
+	const hardFail = facts?.verdict !== "pass";
 	const soft = PREFERENCE_ITEMS.filter((i) => !i.hard);
 	const scored = soft.filter((i) => items[i.id] && items[i.id]!.verdict !== "na");
 	const softScore = scored.length === 0 ? 0 : scored.filter((i) => items[i.id]!.verdict === "pass").length / scored.length;

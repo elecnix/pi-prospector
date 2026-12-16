@@ -1,7 +1,13 @@
 import { putWireRecord, readWireRecord } from "../sync/wire-store.js";
 import type { AsyncDatabase } from "../db/async-db.js";
 
-export const WITHHELD_HEADERS = new Set(["authorization", "x-api-key", "x-amz-security-token", "cookie", "set-cookie"]);
+export const WITHHELD_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "api-key", "x-amz-security-token", "cookie", "set-cookie"]);
+
+/** Whether a header name carries a credential: the explicit list, or any name with authorization, api key, token, secret or cookie in it. */
+export function isCredentialHeader(name: string): boolean {
+	const lower = name.toLowerCase();
+	return WITHHELD_HEADERS.has(lower) || /(authorization|api[-_]?key|token|secret|cookie|credential)/.test(lower);
+}
 
 /**
  * Replace credential headers with `[withheld]` before any header map is logged.
@@ -10,7 +16,7 @@ export const WITHHELD_HEADERS = new Set(["authorization", "x-api-key", "x-amz-se
  */
 export function redactHeaders(headers: Record<string, string>): Record<string, string> {
 	const out: Record<string, string> = {};
-	for (const [k, v] of Object.entries(headers)) out[k] = WITHHELD_HEADERS.has(k.toLowerCase()) ? "[withheld]" : v;
+	for (const [k, v] of Object.entries(headers)) out[k] = isCredentialHeader(k) ? "[withheld]" : v;
 	return out;
 }
 

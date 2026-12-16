@@ -67,11 +67,11 @@ export class CommandVariantRunner implements VariantRunner {
 			files: [...(this.options.preludeFiles ?? []).map((f) => path.resolve(this.options.variantDir, f)), path.resolve(this.options.variantDir, ctx.variant.file)],
 		};
 		const server = net.createServer((socket) => this.serve(socket, ctx));
-		await new Promise<void>((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(socketPath, () => resolve());
-		});
 		try {
+			await new Promise<void>((resolve, reject) => {
+				server.once("error", reject);
+				server.listen(socketPath, () => resolve());
+			});
 			const stdout = await this.spawnTool(cfg, socketPath);
 			return parseRunnerOutput(stdout);
 		} finally {

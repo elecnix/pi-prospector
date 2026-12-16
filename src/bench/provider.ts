@@ -98,15 +98,19 @@ export function extractTextFromBody(rawBody: string): string {
 	if (typeof obj["text"] === "string") return obj["text"];
 	const choices = obj["choices"];
 	if (Array.isArray(choices) && choices.length > 0) {
-		const message = (choices[0] as Record<string, unknown>)["message"] as Record<string, unknown> | undefined;
-		const content = message?.["content"];
+		const first = choices[0];
+		const message = first !== null && typeof first === "object" ? (first as Record<string, unknown>)["message"] : undefined;
+		const content = message !== null && typeof message === "object" ? (message as Record<string, unknown>)["content"] : undefined;
 		if (typeof content === "string") return content;
 	}
 	if (Array.isArray(obj["content"])) {
-		return (obj["content"] as Array<Record<string, unknown>>)
-			.filter((b) => b["type"] === "text" && typeof b["text"] === "string")
-			.map((b) => b["text"] as string)
-			.join("");
+		const parts: string[] = [];
+		for (const block of obj["content"]) {
+			if (block === null || typeof block !== "object") continue;
+			const b = block as Record<string, unknown>;
+			if (b["type"] === "text" && typeof b["text"] === "string") parts.push(b["text"]);
+		}
+		return parts.join("");
 	}
 	return "";
 }

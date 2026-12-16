@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { Check } from "typebox/value";
 import { canonicalJson, sha256Hex, textSha256 } from "./hash.js";
 import { fitElo, type EloResult } from "./elo.js";
 import {
@@ -15,7 +16,7 @@ import {
 } from "./prompt.js";
 import { selectSample } from "./sample.js";
 import type { BenchmarkDeps, MatrixSettings } from "./matrix-types.js";
-import { DERIVE_VERSION, type EloVote } from "./types.js";
+import { CorpusRow as CorpusRowSchema, DERIVE_VERSION, type EloVote } from "./types.js";
 import type { TextResultRow } from "../db/bench-queries.js";
 import type { BenchStore, ModelRef } from "./store.js";
 import type { VariantContext, VariantResult, VariantSpec } from "./variant-runner.js";
@@ -66,20 +67,16 @@ export interface CorpusTextRow {
 export function loadCorpus(path: string): CorpusTextRow[] {
 	const rows: CorpusTextRow[] = [];
 	const content = fs.readFileSync(path, "utf8");
+	let lineNo = 0;
 	for (const line of content.split("\n")) {
+		lineNo++;
 		if (!line.trim()) continue;
-		const raw = JSON.parse(line) as Record<string, unknown>;
-		if (typeof raw["text"] !== "string") continue;
-		rows.push({
-			text_id: String(raw["text_id"]),
-			text_hash: String(raw["text_hash"]),
-			audience: String(raw["audience"]),
-			kind: String(raw["kind"]),
-			format: String(raw["format"]),
-			raw_chars: Number(raw["raw_chars"]),
-			code_blocks: Number(raw["code_blocks"]),
-			text: raw["text"],
-		});
+		const raw: unknown = JSON.parse(line);
+		if (!Check(CorpusRowSchema, raw)) throw new Error(`bench: corpus ${path} line ${lineNo} lacks valid text_id, text_hash, audience, kind, format, raw_chars or code_blocks`);
+		const row = raw as CorpusRowSchema;
+		if (typeof (row as unknown as Record<string, unknown>)["text"] !== "string") throw new Error(`bench: corpus ${path} line ${lineNo} has no text`);
+		const text = (row as unknown as Record<string, unknown>)["text"] as string;
+		rows.push({ text_id: row.text_id, text_hash: row.text_hash, audience: row.audience, kind: row.kind, format: row.format, raw_chars: row.raw_chars, code_blocks: row.code_blocks, text });
 	}
 	return rows;
 }
@@ -179,7 +176,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 		for (const chosen of selection.chosen) {
 			const row = byHash.get(chosen.row.text_hash)!;
 			const originalSha = textSha256(row.text);
-			let writeExperiment: string | null = null;
+			const okCalls: Array<{ experimentId: string; text: string }> = [];
 			const ctx: VariantContext = {
 				variant,
 				text: row.text,
@@ -204,7 +201,7 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 						runId: settings.runId,
 						benchCommit: settings.benchCommit,
 					});
-					if (res.status === "ok") writeExperiment = res.experimentId;
+					if (res.status === "ok") okCalls.push({ experimentId: res.experimentId, text: res.answer });
 					return { text: res.answer, status: res.status, error: null };
 				},
 			};
@@ -215,6 +212,8 @@ export async function runFirstMatrix(store: BenchStore, settings: MatrixSettings
 				throw new Error(`bench: variant ${variant.name} failed on text ${row.text_id}: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			const rewrite = out.rewrite;
+			// A multi-draw variant makes several calls. The result names the call whose answer the runner returned.
+			const writeExperiment = okCalls.find((c) => c.text === rewrite)?.experimentId ?? null;
 			rewrites.set(`${variant.name}\u0000${originalSha}`, rewrite);
 			const vale: ValeSummary = await settings.vale.check(rewrite);
 			const prefUser = renderPreferenceUser(row.text, rewrite);

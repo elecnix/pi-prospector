@@ -20,7 +20,7 @@ export const copyAndCallRunner: VariantRunner = {
 /** A Vale stand-in: a text with the word `very` fails, any other text passes. */
 export const fakeVale: ValeChecker = {
 	async check(text: string): Promise<ValeSummary> {
-		const bad = text.includes("very");
+		const bad = /\bvery\b/.test(text);
 		return { passed: !bad, errors: 0, warnings: bad ? 1 : 0, suggestions: 0, totalAlerts: bad ? 1 : 0, byRule: bad ? { "ai-tells.FillerIntensifier": 1 } : {} };
 	},
 };

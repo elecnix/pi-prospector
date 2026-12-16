@@ -162,5 +162,7 @@ describe("BenchStore.callModel", () => {
 		assert.equal(out["x-api-key"], "[withheld]");
 		assert.equal(out["x-amz-security-token"], "[withheld]");
 		assert.equal(out["Content-Type"], "application/json");
+		assert.equal(redactHeaders({ "proxy-authorization": "Basic x", "x-goog-api-key": "k", "x-custom": "ok" })["proxy-authorization"], "[withheld]");
+		assert.equal(redactHeaders({ "x-goog-api-key": "k" })["x-goog-api-key"], "[withheld]");
 	});
 });

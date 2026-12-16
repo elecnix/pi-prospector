@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import type { ExtensionCommandContext } from "../pi-stubs.js";
 import { getDbPath } from "../config.js";
 import { openAsyncDatabase } from "../db/async-db.js";
@@ -105,6 +106,7 @@ export async function benchMain(args: string, deps: BenchDeps = {}, cwd = proces
 	const a = parseBenchArgs(args);
 	const settingsPath = path.resolve(cwd, a.settings);
 	const raw: unknown = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+	if (!Check(BenchSettingsFile, raw)) throw new Error(`bench settings ${settingsPath} does not match the expected schema`);
 	const settingsFile = raw as BenchSettingsFile;
 	const provider = deps.provider ?? providerFromSpec(a.provider ?? settingsFile.provider);
 	const runner =
