@@ -36,10 +36,10 @@ export const metrics: MetricDefinition[] = [
 			{ value: "agent_brief", meaning: "The task an agent writes for a subagent it starts." },
 		],
 		limitations: [
-			"A text sent by a command form the rules do not read is not seen: prose in a Python script's string literals, a file built from `echo` lines, a body rewritten by `sed` before it is sent.",
+			"A text sent by a command form the rules do not read is not seen: a file built from `echo` lines, a body rewritten by `sed` before it is sent, a body a `gh` extension sends.",
 			"A file's kind is the kind of the first later call that sends it. A draft sent by a later session, or by a command the rules do not read, counts as a document.",
 			"An edit records the new passage and the passage it replaced, never the whole file after the edit.",
-			"A text written twice, such as a retried call or a repeated report, is two texts. The `distinct` option of the corpus output drops exact repeats within a session.",
+			"A text written twice, such as a retried call or a repeated report, is two texts. The corpus output drops exact repeats within a session unless its `distinct` option is `false`.",
 			"The model is the one the transcript records for the message, which may be a router tier rather than the serving model.",
 			LIMIT_CALL_ID,
 			LIMIT_HARNESS,

@@ -24,7 +24,7 @@ import type { MessageRow } from "../../types.js";
 import { buildToolStream, type ToolInvocation } from "../../tool-stream.js";
 import { shortHash } from "../../input-hash.js";
 import { DEFAULT_WRITING_TURNS_CONFIG, type WritingTurnsConfig } from "./config.js";
-import { extensionOf, formatOfPath, isProseLike, looksLikeHtml, parseJsonObject, proseOf, TextFormat } from "./extract.js";
+import { extensionOf, formatOfPath, isProseLike, looksLikeHtml, parseJsonObject, readerText, TextFormat } from "./extract.js";
 import { readShellCommand, type FileReader } from "./read-shell.js";
 import { Audience, toolNameParts, toolTexts, WritingKind } from "./tools.js";
 
@@ -65,12 +65,17 @@ export const WritingText = Type.Object({
 	consumed_by_call_id: Type.Union([Type.String(), Type.Null()]),
 	/** How the call ended: it succeeded, the tool reported an error, or no result was recorded. */
 	outcome: Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("unanswered")]),
-	/** The prose, with code blocks and boilerplate lines taken out. */
+	/**
+	 * The text as its reader sees it, code blocks, trailers and signature
+	 * included. A page's text is what a browser shows, with a `<pre>` block
+	 * written as a fenced block.
+	 */
 	text: Type.String(),
-	/** For an edit, the prose of the text it replaced. */
+	/** For an edit, the text it replaced, read the same way. */
 	replaces: Type.Union([Type.String(), Type.Null()]),
 	raw_chars: Type.Number(),
-	code_blocks_removed: Type.Number(),
+	/** Fenced code blocks in the text, so a later step can set them aside. */
+	code_blocks: Type.Number(),
 	truncated: Type.Boolean(),
 	/** Hash of the prose, to find a text written twice. */
 	text_hash: Type.String(),
@@ -317,7 +322,7 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 	for (const d of drafts) {
 		if (d.audience === "agent" && !config.includeAgentAudience) continue;
 		const format: TextFormat = d.format === "markdown" && looksLikeHtml(d.raw) ? "html" : d.format;
-		const prose = proseOf(d.raw, format);
+		const prose = readerText(d.raw, format);
 		if (prose.text === "") continue;
 		const n = perCall.get(d.inv) ?? 0;
 		perCall.set(d.inv, n + 1);
@@ -325,7 +330,7 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 		const text = truncated ? prose.text.slice(0, config.maxTextChars) : prose.text;
 		const at = rows.get(d.inv.messageId);
 		const outcome = d.inv.outcome === null ? "unanswered" : d.inv.outcome.isError ? "error" : "ok";
-		const replaces = d.replaces === null ? null : proseOf(d.replaces, format).text;
+		const replaces = d.replaces === null ? null : readerText(d.replaces, format).text;
 		out.push({
 			text_id: shortHash(`writing-turns|${sessionId}|${d.inv.callId || `${d.inv.messageId}#${ordinalOf.get(d.inv) ?? 0}`}|${n}`),
 			session_id: sessionId,
@@ -347,7 +352,7 @@ function findWritingTextsUncached(sessionId: string, messages: readonly MessageR
 			text,
 			replaces: replaces === "" ? null : replaces,
 			raw_chars: d.raw.length,
-			code_blocks_removed: prose.codeBlocksRemoved,
+			code_blocks: prose.codeBlocks,
 			truncated,
 			text_hash: shortHash(text),
 		});

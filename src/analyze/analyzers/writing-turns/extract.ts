@@ -1,16 +1,14 @@
 /**
- * The prose in a text a model wrote for a reader.
+ * The text a reader sees, from what a model wrote.
  *
- * A pull request body or a document mixes sentences with code: fenced blocks,
- * command lines, a script in an HTML page. A later step reads the sentences, so
- * the code comes out here, and the record counts what was taken out. Inline
- * code spans stay, because they sit inside a sentence and the sentence needs
- * them.
+ * A record keeps everything its reader sees and may judge: code blocks, a git
+ * trailer, an attribution line, a signature. Markdown and plain text stay as
+ * written. An HTML page becomes its visible text, without the scripts, styles
+ * and comments a reader never sees, and a `<pre>` block becomes a fenced
+ * block, so a later step finds the code in every format by its fences.
  *
- * Two lines are machine-written boilerplate rather than prose: a git trailer
- * (`Co-authored-by:`, `Signed-off-by:`) and the fixed attribution line a coding
- * agent appends to a pull request. Both come out too. A signature the agent
- * wrote (`From: …`) stays, because it is part of the text the reader sees.
+ * Whether a file holds prose at all is judged on its sentences alone, with its
+ * fenced code out.
  */
 
 import { Type, type Static } from "typebox";
@@ -18,31 +16,16 @@ import { Type, type Static } from "typebox";
 export const TextFormat = Type.Union([Type.Literal("markdown"), Type.Literal("html"), Type.Literal("plain")]);
 export type TextFormat = Static<typeof TextFormat>;
 
-export const ProseExtraction = Type.Object({
-	/** The prose, with code and boilerplate taken out and blank runs collapsed. */
+export const ReaderText = Type.Object({
+	/** The text as its reader sees it. */
 	text: Type.String(),
-	/** Fenced code blocks, or `<pre>`/`<script>`/`<style>` elements, taken out. */
-	codeBlocksRemoved: Type.Number(),
+	/** Fenced code blocks in the text, a `<pre>` block of a page included. */
+	codeBlocks: Type.Number(),
 });
-export type ProseExtraction = Static<typeof ProseExtraction>;
+export type ReaderText = Static<typeof ReaderText>;
 
 /** A fence line: three or more backticks or tildes, indented at most three spaces. */
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-
-/** Lines a machine appends to a text, which no reader reads as the author's prose. */
-const BOILERPLATE_LINES: readonly RegExp[] = [
-	/^\s*(?:co-authored-by|signed-off-by|reviewed-by|change-id)\s*:/i,
-	// The Markdown line, and the same line once an HTML page's tags are out.
-	/^\s*🤖\s*generated with \[?claude code\b/i,
-];
-
-/** The text without the boilerplate lines an agent appends. */
-function dropBoilerplate(text: string): string {
-	return text
-		.split("\n")
-		.filter((line) => !BOILERPLATE_LINES.some((re) => re.test(line)))
-		.join("\n");
-}
 
 /** Remove fenced code blocks from Markdown, counting them. An unclosed fence runs to the end. */
 function dropFences(text: string): { text: string; removed: number } {
@@ -99,24 +82,43 @@ function decodeEntities(text: string): string {
 	});
 }
 
-/** Elements whose content is code, styling or a picture rather than prose. */
-const HTML_CODE_ELEMENTS = /<(script|style|pre|svg|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+/** Elements a browser never shows. */
+const HTML_HIDDEN_ELEMENTS = /<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+
+/** A preformatted block, which a reader sees line for line as written. */
+const HTML_PRE = /<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi;
 
 /** Elements that end a line of text when a browser lays them out. */
 const HTML_BLOCK_TAGS =
 	/<\/?(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|dl|dt|dd|h[1-6]|br|hr|tr|table|thead|tbody|blockquote|figure|figcaption|details|summary|form|label|button|option)\b[^>]*>/gi;
 
-/** The text a reader sees in an HTML page, without its code, styles or markup. */
-function htmlProse(html: string): ProseExtraction {
-	let removed = 0;
-	const withoutCode = html
+/** A code block between fences longer than any backtick run inside it. */
+function fenced(code: string): string {
+	const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((m) => m[0].length));
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}\n${code}\n${fence}`;
+}
+
+/**
+ * The text a reader sees in an HTML page. A `<pre>` block keeps its lines and
+ * spacing as a fenced block; everything else is laid out a line per block.
+ */
+function htmlText(html: string): ReaderText {
+	const blocks: string[] = [];
+	// A placeholder holds each `<pre>` block's place while the rest is tidied.
+	const marked = html
+		.replace(/\u0000/g, "")
 		.replace(/<!--[\s\S]*?-->/g, "")
-		.replace(HTML_CODE_ELEMENTS, () => {
-			removed++;
-			return "\n";
+		.replace(HTML_HIDDEN_ELEMENTS, "\n")
+		.replace(HTML_PRE, (_whole, inner: string) => {
+			const code = decodeEntities(inner.replace(/<[^>]+>/g, ""))
+				.replace(/^\n/, "")
+				.replace(/\n$/, "");
+			blocks.push(fenced(code));
+			return `\n\u0000${blocks.length - 1}\u0000\n`;
 		});
-	const text = decodeEntities(withoutCode.replace(HTML_BLOCK_TAGS, "\n").replace(/<[^>]+>/g, ""));
-	return { text: tidy(dropBoilerplate(text)), codeBlocksRemoved: removed };
+	const text = tidy(decodeEntities(marked.replace(HTML_BLOCK_TAGS, "\n").replace(/<[^>]+>/g, "")));
+	return { text: text.replace(/\u0000(\d+)\u0000/g, (_whole, n: string) => blocks[Number(n)]!), codeBlocks: blocks.length };
 }
 
 /** Trim each line's trailing space and collapse runs of blank lines. */
@@ -129,12 +131,15 @@ function tidy(text: string): string {
 		.trim();
 }
 
-/** The prose of one text, in the format it was written in. */
-export function proseOf(raw: string, format: TextFormat): ProseExtraction {
+/**
+ * The text of one write as its reader sees it, in the format it was written
+ * in. Markdown and plain text lose only their blank lines at the start and
+ * their trailing space at the end.
+ */
+export function readerText(raw: string, format: TextFormat): ReaderText {
 	const normalized = raw.replace(/\r\n?/g, "\n");
-	if (format === "html") return htmlProse(normalized);
-	const { text, removed } = format === "markdown" ? dropFences(normalized) : { text: normalized, removed: 0 };
-	return { text: tidy(dropBoilerplate(text)), codeBlocksRemoved: removed };
+	if (format === "html") return htmlText(normalized);
+	return { text: normalized.replace(/^(?:[ \t]*\n)+/, "").trimEnd(), codeBlocks: dropFences(normalized).removed };
 }
 
 /** The format a file's text is written in, from its extension. */
@@ -175,7 +180,7 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
 export function isProseLike(text: string): boolean {
 	if (parseJsonObject(text) !== null) return false;
 	if (/^\s*#!/.test(text)) return false;
-	const prose = proseOf(text, "markdown").text;
+	const prose = dropFences(text.replace(/\r\n?/g, "\n")).text;
 	if (looksLikeCode(prose)) return false;
 	const sentences = prose.match(/[A-Za-z][^.!?\n]{24,}[.!?](?=\s|$)/g) ?? [];
 	return sentences.length >= 2;

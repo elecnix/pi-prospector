@@ -46,7 +46,7 @@ export const WRITING_TURNS_DEF: AnalyzerDef = {
 	id: "writing-turns",
 	label: "Writing Turns (deterministic)",
 	description:
-		"Finds each tool call in which the model wrote text for a reader and records the text: a pull request body, title, comment or review, a commit message, an issue, a ticket, a card, a Slack reply, a question, a plan, a document, or a message to another agent. Reads tool arguments, shell commands (flags, heredocs, and files a later command sends) and file writes. Drops code blocks and boilerplate lines. One message-anchored metric node per text; the `corpus` output writes them as JSON lines. Deterministic, no LLM; it proposes nothing.",
+		"Finds each tool call in which the model wrote text for a reader and records the text: a pull request body, title, comment or review, a commit message, an issue, a ticket, a card, a Slack reply, a question, a plan, a document, or a message to another agent. Reads tool arguments, shell commands (flags, heredocs, and files a later command sends) and file writes. Keeps each text as its reader sees it, code blocks included. One message-anchored metric node per text; the `corpus` output writes them as JSON lines. Deterministic, no LLM; it proposes nothing.",
 	anchorSpan: "full_session",
 	dependencies: [],
 	outputSchema: WritingText,
@@ -94,11 +94,13 @@ const corpusOutput: AnalyzerOutput = {
 		id: "corpus",
 		label: "Writing corpus (JSON lines)",
 		description:
-			"One JSON line per text a model wrote for a reader, oldest first. Options: `since` and `until` (`YYYY-MM-DD`, by the text's timestamp, `until` included), `audience` (`person`, `agent` or `all`, default `all`), `kind` (a comma-separated list of kinds), `distinct` (`true` drops a text whose session already holds the same text earlier, such as a message an agent repeats). The lines hold the texts themselves, so write them somewhere private.",
+			"One JSON line per text a model wrote for a reader, oldest first. Options: `since` and `until` (`YYYY-MM-DD`, by the text's timestamp, `until` included), `audience` (`person`, `agent` or `all`, default `all`), `kind` (a comma-separated list of kinds), `distinct` (default `true`: drops a text whose session already holds the same text earlier, such as a message an agent repeats; `false` keeps every repeat). The lines hold the texts themselves, so write them somewhere private.",
 	},
 	render: async (ctx: AnalyzerOutputContext): Promise<OutputArtifact[]> => {
 		const keep = corpusFilter(ctx.options);
-		const distinct = (ctx.options["distinct"] ?? "false").trim() === "true";
+		const distinctOption = (ctx.options["distinct"] ?? "true").trim();
+		if (distinctOption !== "true" && distinctOption !== "false") throw new Error(`distinct must be 'true' or 'false', got '${distinctOption}'`);
+		const distinct = distinctOption === "true";
 		// A text whose evidence changed has a newer node under the same text id:
 		// keep the newest one per text.
 		const newest = new Map<string, { created: string; text: WritingText }>();

@@ -102,7 +102,7 @@ describe("writing-turns component test", () => {
 		}
 	});
 
-	it("the corpus output filters by day and audience, and drops repeats on request", async () => {
+	it("the corpus output filters by day and audience, and drops repeats unless told to keep them", async () => {
 		const { db, close } = await tempDb();
 		try {
 			const fw = mockFramework(db);
@@ -118,10 +118,12 @@ describe("writing-turns component test", () => {
 				const [result] = await renderOutputs(resolved, { db, options });
 				return result!.artifacts[0]!.content.split("\n").filter(Boolean).map((l) => JSON.parse(l) as WritingText);
 			};
-			assert.equal((await read({})).length, 8);
-			assert.deepEqual((await read({ since: "2026-10-02" })).map((t) => t.session_id), ["wt-b", "wt-b", "wt-b", "wt-b"]);
+			assert.equal((await read({})).length, 6);
+			assert.equal((await read({ distinct: "false" })).length, 8);
+			assert.deepEqual((await read({ since: "2026-10-02" })).map((t) => t.session_id), ["wt-b", "wt-b", "wt-b"]);
 			assert.deepEqual((await read({ until: "2026-10-01", audience: "person" })).map((t) => t.kind).sort(), ["pr_body", "pr_title"]);
-			assert.equal((await read({ audience: "agent", distinct: "true" })).length, 2);
+			assert.equal((await read({ audience: "agent" })).length, 2);
+			await assert.rejects(renderOutputs(resolved, { db, options: { distinct: "yes" } }), /distinct must be/);
 			assert.deepEqual((await read({ kind: "pr_title" })).map((t) => t.text), ["fix: stop retrying", "fix: stop retrying"]);
 			await assert.rejects(renderOutputs(resolved, { db, options: { audience: "everyone" } }), /audience must be/);
 			await assert.rejects(renderOutputs(resolved, { db, options: { since: "Oct 2" } }), /since must be/);

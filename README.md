@@ -354,7 +354,7 @@ An agent seldom passes a body as a plain flag, so the shell command is read for 
 
 A file takes the kind of the first later call that sends it, in the same command or in a later one. A Markdown or HTML file that nothing sends is a document.
 
-An edit records the new passage and the passage it replaced. Fenced code blocks, git trailers and the attribution line come out of the text, and inline code stays.
+An edit records the new passage and the passage it replaced. Each text keeps everything its reader sees, including code blocks, git trailers, the attribution line and the signature. An HTML page keeps its visible text, and each `<pre>` block in it becomes a fenced block. The record counts the fenced blocks, so a later step can set the code aside.
 
 One metric node per text, anchored to the message whose call wrote it. No model is called and nothing is proposed. The `corpus` output writes the texts as JSON lines, filtered by day, audience and kind:
 
@@ -362,7 +362,7 @@ One metric node per text, anchored to the message whose call wrote it. No model 
 prospect output writing-turns:corpus --since 2026-10-01 --audience person --out ~/private/corpus
 ```
 
-The lines hold the texts themselves, so write them somewhere private. The definitions print with `prospect metrics --analyzer writing-turns`.
+The output leaves out a text that its session already holds, such as a report an agent sends again. Pass `--distinct false` to keep every repeat. The lines hold the texts themselves, so write them somewhere private. The definitions print with `prospect metrics --analyzer writing-turns`.
 
 Source: [`writing-turns/index.ts`](./src/analyze/analyzers/writing-turns/index.ts) · tool arguments in [`tools.ts`](./src/analyze/analyzers/writing-turns/tools.ts) · shell commands in [`read-shell.ts`](./src/analyze/analyzers/writing-turns/read-shell.ts) and [`shell.ts`](./src/analyze/analyzers/writing-turns/shell.ts) · Python scripts in [`python.ts`](./src/analyze/analyzers/writing-turns/python.ts) · links and records in [`detect.ts`](./src/analyze/analyzers/writing-turns/detect.ts).
 

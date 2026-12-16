@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_WRITING_TURNS_CONFIG } from "../../src/analyze/analyzers/writing-turns/config.js";
 import { docRole, findWritingTexts, type WritingText } from "../../src/analyze/analyzers/writing-turns/detect.js";
-import { isProseLike, looksLikeCode, proseOf } from "../../src/analyze/analyzers/writing-turns/extract.js";
+import { isProseLike, looksLikeCode, readerText } from "../../src/analyze/analyzers/writing-turns/extract.js";
 import { writingTurnsAnalyzer } from "../../src/analyze/analyzers/writing-turns/index.js";
 import { pythonLiterals, readPythonScript } from "../../src/analyze/analyzers/writing-turns/python.js";
 import { readShellCommand, ghApiKinds } from "../../src/analyze/analyzers/writing-turns/read-shell.js";
@@ -286,26 +286,25 @@ describe("toolTexts", () => {
 	});
 });
 
-describe("proseOf", () => {
-	it("drops fenced code blocks, trailers and the attribution line, and keeps inline code and the signature", () => {
-		const raw = "From: test-agent\n\nRun `make` once.\n\n```bash\nmake test\n```\n\n~~~\nraw\n~~~\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nCo-Authored-By: Someone <x@example.com>";
-		assert.deepEqual(proseOf(raw, "markdown"), { text: "From: test-agent\n\nRun `make` once.", codeBlocksRemoved: 2 });
+describe("readerText", () => {
+	it("keeps a Markdown text as its reader sees it, with code blocks, trailers, the attribution line and the signature", () => {
+		const raw = "From: test-agent\r\n\r\nRun `make` once.\n\n```bash\nmake test\n\n\n  make lint\n```\n\n~~~\nraw\n~~~\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nCo-Authored-By: Someone <x@example.com>\n";
+		assert.deepEqual(readerText(raw, "markdown"), { text: raw.replace(/\r\n/g, "\n").trim(), codeBlocks: 2 });
 	});
 
-	it("drops trailers and the attribution line from HTML too", () => {
-		const html = '<p>Done.</p><p>Co-Authored-By: Someone &lt;x@example.com&gt;</p><p>🤖 Generated with <a href="https://claude.com/claude-code">Claude Code</a></p>';
-		assert.equal(proseOf(html, "html").text, "Done.");
-	});
-
-	it("keeps the visible text of an HTML page and drops scripts, styles and pre blocks", () => {
-		const html = "<!doctype html><html><head><style>p{}</style></head><body><h1>Report</h1><p>Two of three runs &amp; one retry.</p><pre>log</pre><script>x()</script></body></html>";
-		assert.deepEqual(proseOf(html, "html"), { text: "Report\n\nTwo of three runs & one retry.", codeBlocksRemoved: 3 });
+	it("keeps the visible text of an HTML page, writes a pre block as a fenced block, and drops what a reader never sees", () => {
+		const html =
+			'<!doctype html><html><head><style>p{}</style></head><body><!-- draft --><h1>Report</h1><p>Two of three runs &amp; one retry.</p><pre><code>a &lt; b\n\n\n  ```\n  indented</code></pre><script>x()</script><template><p>Hidden.</p></template><p>Co-Authored-By: Someone &lt;x@example.com&gt;</p><p>🤖 Generated with <a href="https://claude.com/claude-code">Claude Code</a></p></body></html>';
+		assert.deepEqual(readerText(html, "html"), {
+			text: "Report\n\nTwo of three runs & one retry.\n\n````\na < b\n\n\n  ```\n  indented\n````\n\nCo-Authored-By: Someone <x@example.com>\n\n🤖 Generated with Claude Code",
+			codeBlocks: 1,
+		});
 	});
 });
 
 describe("isProseLike and looksLikeCode", () => {
 	it("leaves an entity it does not know as written, even one named like an object property", () => {
-		assert.equal(proseOf("<p>A &constructor; B &toString; C &amp; D</p>", "html").text, "A &constructor; B &toString; C & D");
+		assert.equal(readerText("<p>A &constructor; B &toString; C &amp; D</p>", "html").text, "A &constructor; B &toString; C & D");
 	});
 
 	it("judges a draft by its prose once its fenced code is out", () => {
@@ -341,8 +340,8 @@ describe("findWritingTexts", () => {
 		);
 		const body = all.find((x) => x.kind === "pr_body")!;
 		assert.equal(body.via, "file_write");
-		assert.equal(body.text, PROSE);
-		assert.equal(body.code_blocks_removed, 1);
+		assert.equal(body.text, `${PROSE}\n\n\`\`\`sh\nnpm test\n\`\`\``);
+		assert.equal(body.code_blocks, 1);
 		assert.ok(body.consumed_by_call_id);
 	});
 
